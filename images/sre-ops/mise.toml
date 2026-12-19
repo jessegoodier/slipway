@@ -2,7 +2,7 @@
 # aws is in the base image (no credentials); still no gcloud/az. skopeo comes from apt.
 [tools]
 kubeconform = "0.8.0"
-opentofu = "1.13.11"
+opentofu = "1.13.12"
 tflint = "0.66.0"
 shfmt = "3.15.0"
 cosign = "3.1.6"
