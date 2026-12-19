@@ -16,7 +16,7 @@ ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad771
 # Published tag of both images (semver). scripts/image-bump-versions.py raises the patch on every run; minor/major by
 # hand. A published tag is never overwritten, so a rebuilt image needs a new value. Each stage takes it
 # in only before its last layer, so a bump rebuilds just that layer (and the SRE stage).
-ARG IMAGE_VERSION=0.4.18
+ARG IMAGE_VERSION=0.4.19
 # Quark, built from source by scripts/build-quark.sh in the quark-build stage below. QUARK_REF is a branch or tag.
 # The checkout below resolves it at build time, so a moved branch rebuilds this stage. The revision lands in
 # /opt/quark/COMMIT; it is not pinned in this file. A published image still needs a new IMAGE_VERSION
@@ -73,7 +73,7 @@ ARG RUFF_VERSION=0.17.7
 ARG PRE_COMMIT_VERSION=4.7.0
 ARG JUST_VERSION=1.59.0
 ARG YQ_VERSION=4.55.1
-ARG GH_VERSION=2.107.0
+ARG GH_VERSION=2.108.0
 ARG MISE_VERSION=2026.12.10
 # ble.sh (bash syntax highlighting and autosuggestions). Past 2023's 0.4.0-devel3 it publishes only rolling "nightly"
 # releases, so the pin is a dated build: <date>+<commit>, the suffix of ble-nightly-<date>+<commit>.tar.xz. Moved by
@@ -358,9 +358,9 @@ RUN without-trust-env npm install -g --no-fund --no-audit --registry=https://reg
 # API key on /quark8s/settings; either way it is billed to their Kiro subscription, not Bedrock. The binary goes in
 # /usr/local/libexec/kiro-cli: /usr/local/bin/kiro-cli (rootfs) is a wrapper that sets
 # KIRO_API_KEY=ksk_placeholder when egress puts the saved key in (charts/slipway/files/workspaces/egress-rules-kiro-api-key.yaml).
-ARG KIRO_VERSION=3.12.1
-ARG KIRO_SHA256=3a6946a45e448110366c3ef5d9d50eb7db5360814cdda648628a94da1516a936
-ARG KIRO_SHA256_ARM64=23023d317a3ddbf2a3c0d54488fae80d4814fdf0768a09624e307aca33352251
+ARG KIRO_VERSION=3.13.0
+ARG KIRO_SHA256=19440f0d36c9812a8707687c57f35bce4568d2d4cec5ef7d2e078c89f8b77cd4
+ARG KIRO_SHA256_ARM64=6181f9acc24d1f4ed02cfedd03bdbb54281b735da5e83e2afcdb2efa39d84b87
 RUN --mount=type=bind,source=scripts,target=/scripts \
     gnu=$(/scripts/arch.sh gnu) && d=$(mktemp -d) \
  && if [ "$gnu" = aarch64 ]; then sha=${KIRO_SHA256_ARM64}; else sha=${KIRO_SHA256}; fi \
