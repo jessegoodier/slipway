@@ -7,8 +7,8 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/jackc/pgx/v5 v5.13.0
 	go.ate.dev/substrate v1.1.0
-	golang.org/x/crypto v0.61.0
-	golang.org/x/net v0.64.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/net v0.65.0
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 	rsc.io/qr v0.2.0

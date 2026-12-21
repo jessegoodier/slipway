@@ -82,6 +82,24 @@ func TestAwakeRunningIsCached(t *testing.T) {
 	}
 }
 
+// waitWakeSettled waits until the async resume goroutine has recorded its result in g.wakes or g.running.
+// fakeWaker.done fires inside Resume before g.resume acquires g.mu to store the outcome.
+func waitWakeSettled(t *testing.T, g *gateway, ref actorRef) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		g.mu.Lock()
+		w, waking := g.wakes[ref]
+		_, running := g.running[ref]
+		g.mu.Unlock()
+		if running || (waking && !w.ended.IsZero()) {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for resume of %v to settle", ref)
+}
+
 func TestAwakeSuspendedResumesOnceThenProxies(t *testing.T) {
 	f := newFakeWaker(ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 	f.release = make(chan struct{})
@@ -93,6 +111,7 @@ func TestAwakeSuspendedResumesOnceThenProxies(t *testing.T) {
 	}
 	close(f.release)
 	<-f.done
+	waitWakeSettled(t, g, testRef)
 	if ok, _ := g.awake(context.Background(), testRef); !ok {
 		t.Fatal("after the resume the actor should be proxied")
 	}
@@ -107,6 +126,7 @@ func TestAwakeFailedResumeShowsErrorAndBacksOff(t *testing.T) {
 	g := wakingGateway(f)
 	g.awake(context.Background(), testRef)
 	<-f.done
+	waitWakeSettled(t, g, testRef)
 	ok, w := g.awake(context.Background(), testRef)
 	if ok || w.err == nil || !strings.Contains(shortErr(w.err), "no worker has room") {
 		t.Fatalf("want the failure shown, got ok=%v %+v", ok, w)
@@ -122,6 +142,7 @@ func TestAwakeFailedResumeShowsErrorAndBacksOff(t *testing.T) {
 	g.mu.Unlock()
 	g.awake(context.Background(), testRef)
 	<-f.done
+	waitWakeSettled(t, g, testRef)
 	if _, resumes := f.counts(); resumes != 2 {
 		t.Fatalf("after the backoff: want 2 resumes, got %d", resumes)
 	}
