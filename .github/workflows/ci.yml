@@ -1,6 +1,7 @@
 # Fast checks on every PR and push to main (target: under 5 minutes; every job runs in parallel, no AWS access):
 # - go: gofmt, go vet and race tests for each service module
-# - python: pre-commit (ruff check/format, yaml, whitespace, secret scanning) and the unit tests
+# - python: pre-commit (ruff check/format, yaml, whitespace, secret scanning), the unit tests, and on PRs that a changed
+#   service or chart raised its version (scripts/chart-version.py)
 # - terraform: fmt and validate (no backend, so no state or credentials)
 # - kubernetes: every kustomization and both Helm charts render, and the charts refuse bad values
 # - containers: each service Containerfile builds (skipped when neither it, services/shared nor this file changed)
@@ -109,6 +110,12 @@ jobs:
         run: SKIP=terraform_fmt,terraform_validate,gofmt,charts uvx pre-commit run --all-files --show-diff-on-failure
       - name: Scan Git history for secrets
         run: uvx pre-commit run gitleaks-history --hook-stage manual --all-files
+      # publish.yml releases a service or chart only under a new version, so a PR that changes one must raise it.
+      - name: Check that what ships raised its chart version
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: scripts/chart-version.py check --base "$BASE"
 
   terraform:
     name: Terraform
