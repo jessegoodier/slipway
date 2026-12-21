@@ -13,6 +13,21 @@
 # title and add anything a user would notice before merging. The gateway refuses to load a malformed file and shows
 # versions without notes instead.
 
+- version: 0.4.21
+  date: "2026-12-21"
+  title: Agent and tool updates
+  changes:
+    - mise 2026.12.11 → 2026.12.13.
+    - T3 0.1.16 → 0.1.17.
+    - Vscodium Tar 8.1.9 → 8.1.10.
+    - Vscodium Ws 8.23.3 → 8.23.4.
+    - hadolint 2.16.1 → 2.17.0.
+    - protoc 37.0 → 37.1.
+    - bun 1.4.5 → 1.5.0.
+    - cargo-zigbuild 0.25.0 → 0.25.1.
+    - dolt 2.8.4 → 2.8.6.
+    - aws-cli 2.44.3 → 2.44.5 (sre).
+
 - version: 0.4.20
   date: "2026-12-20"
   title: Agent and tool updates
