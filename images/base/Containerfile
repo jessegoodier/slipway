@@ -16,7 +16,7 @@ ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad771
 # Published tag of both images (semver). scripts/image-bump-versions.py raises the patch on every run; minor/major by
 # hand. A published tag is never overwritten, so a rebuilt image needs a new value. Each stage takes it
 # in only before its last layer, so a bump rebuilds just that layer (and the SRE stage).
-ARG IMAGE_VERSION=0.4.19
+ARG IMAGE_VERSION=0.4.20
 # Quark, built from source by scripts/build-quark.sh in the quark-build stage below. QUARK_REF is a branch or tag.
 # The checkout below resolves it at build time, so a moved branch rebuilds this stage. The revision lands in
 # /opt/quark/COMMIT; it is not pinned in this file. A published image still needs a new IMAGE_VERSION
@@ -32,7 +32,7 @@ ARG QUARK_REPO
 ARG QUARK_REF
 
 # Same Node line as base. Rust: the toolchain is the stable one rustup picks, Quark's rust-version is the floor.
-ARG NODE_VERSION=26.15.0
+ARG NODE_VERSION=26.15.1
 ARG RUST_VERSION=1.100.1
 ARG RUSTUP_VERSION=1.29.4
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
@@ -67,14 +67,14 @@ ARG TARGETARCH
 
 # ---- Pinned versions (single place to bump; see images/README.md) ----------
 # Node.js: the newest release at least 2 days old (scripts/image-bump-tools.py). Required by Claude Code tooling and chrome-devtools-mcp.
-ARG NODE_VERSION=26.15.0
-ARG UV_VERSION=0.13.17
-ARG RUFF_VERSION=0.17.7
+ARG NODE_VERSION=26.15.1
+ARG UV_VERSION=0.14.0
+ARG RUFF_VERSION=0.17.8
 ARG PRE_COMMIT_VERSION=4.7.0
 ARG JUST_VERSION=1.59.0
 ARG YQ_VERSION=4.55.1
 ARG GH_VERSION=2.108.0
-ARG MISE_VERSION=2026.12.10
+ARG MISE_VERSION=2026.12.11
 # ble.sh (bash syntax highlighting and autosuggestions). Past 2023's 0.4.0-devel3 it publishes only rolling "nightly"
 # releases, so the pin is a dated build: <date>+<commit>, the suffix of ble-nightly-<date>+<commit>.tar.xz. Moved by
 # hand (scripts/image-bump-tools.py does not know it); then run scripts/image-checksums.py.
@@ -85,7 +85,7 @@ ARG RUST_VERSION=1.100.1
 ARG RUSTUP_VERSION=1.29.4
 # Chrome for Testing (full Chrome, new headless). Linux x64 and arm64.
 ARG CHROME_VERSION=159.0.8154.112
-ARG CHROME_DEVTOOLS_MCP_VERSION=1.16.0
+ARG CHROME_DEVTOOLS_MCP_VERSION=1.17.0
 # Egress trust bundle file. Substrate has no fixed path: the ActorTemplate mounts
 # a systemInfo volume (trustBundle names egress-mitm.ate.dev + system-roots.ate.dev,
 # so the one file holds the MITM CA AND public roots) wherever it likes. This is

@@ -13,6 +13,19 @@
 # title and add anything a user would notice before merging. The gateway refuses to load a malformed file and shows
 # versions without notes instead.
 
+- version: 0.4.20
+  date: "2026-12-20"
+  title: Agent and tool updates
+  changes:
+    - Node.js 26.15.0 → 26.15.1.
+    - uv 0.13.17 → 0.14.0.
+    - ruff 0.17.7 → 0.17.8.
+    - mise 2026.12.10 → 2026.12.11.
+    - Chrome DevTools MCP 1.16.0 → 1.17.0.
+    - aws-cli 2.44.2 → 2.44.3 (sre).
+    - gcloud 596.0.0 → 596.0.1 (sre).
+    - cosign 3.1.6 → 3.1.7 (sre-ops).
+
 - version: 0.4.19
   date: "2026-12-19"
   title: Agent and tool updates
