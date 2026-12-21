@@ -227,6 +227,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write # dispatch publish.yml for the new chart version
     outputs:
       state: ${{ steps.merge.outputs.state }}
     steps:
@@ -272,6 +273,13 @@ jobs:
           gh pr merge "$PR" --merge --match-head-commit "$SHA"
           gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/$BRANCH" >/dev/null 2>&1 || true
           echo "state=AUTO_MERGED" >> "$GITHUB_OUTPUT"
+      # A push made with GITHUB_TOKEN starts no workflows, so publish.yml's push trigger never sees this merge. A dispatch
+      # is the exception. Without it the new chart version (image-pin.py raised it) is never published.
+      - name: Publish the chart
+        if: steps.merge.outputs.state == 'AUTO_MERGED'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run publish.yml --repo "${{ github.repository }}" --ref main
 
   summary:
     name: Summarize what this run did

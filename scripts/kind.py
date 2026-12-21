@@ -525,9 +525,8 @@ def chart_dir(chart: str, tmp: Path) -> Path:
     if chart == "published":
         tags = set(run(["go", "run", CRANE, "ls", PUBLISHED_CHART], capture=True).split())
         release = yaml.safe_load((CHART / "Chart.yaml").read_text())["version"]
-        unmerged = run(
-            ["git", "log", "--format=%H", "HEAD", "--not", "--remotes=origin/main"], cwd=ROOT, capture=True
-        )
+        # Not --remotes=origin/main: without a wildcard git reads that as origin/main/*, which matches nothing.
+        unmerged = run(["git", "log", "--format=%H", "HEAD", "--not", "origin/main"], cwd=ROOT, capture=True)
         chart = newest_published(tags, release, unmerged.split()) or sys.exit(
             f"{PUBLISHED_CHART} has neither {release} nor a build of this branch. Push the branch and run "
             "`gh workflow run publish.yml --ref <branch>`, or install this checkout with `just kind-up`."
