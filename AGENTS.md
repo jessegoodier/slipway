@@ -17,7 +17,8 @@ Design and reasons: docs/multi-team-helm.md. Installing: docs/install.md.
 - The database schema is `services/shared/db/migrations`, owned by workspace-gateway. Add a migration, never edit one. Each login's
   rights are in `services/shared/db/db.go`. Secrets are stored only through `services/shared/sealed`.
 - A change to a service or chart ships only with a higher `appVersion` / `version` in its `Chart.yaml`: `publish.yml` never
-  overwrites a published one.
+  overwrites a published one. CI fails a PR that forgets (`scripts/chart-version.py check`, which also lists what doesn't
+  ship); `scripts/chart-version.py bump` raises them, e.g. on a Dependabot PR.
 
 ## Bedrock models: always through an application inference profile
 
