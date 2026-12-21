@@ -14,6 +14,11 @@ locals {
     http_tokens                 = "required"
     http_put_response_hop_limit = 1
   }
+
+  # Public EKS API endpoint is off unless api_public_cidrs names fixed /32 scanner addresses.
+  # Passing null when disabled ensures the module's open 0.0.0.0/0 default is never applied.
+  eks_endpoint_public_access       = length(var.api_public_cidrs) > 0
+  eks_endpoint_public_access_cidrs = length(var.api_public_cidrs) > 0 ? var.api_public_cidrs : null
 }
 
 module "vpc" {
@@ -48,9 +53,11 @@ module "eks" {
   name               = var.cluster_name
   kubernetes_version = var.kubernetes_version
 
-  # No public API endpoint. Nodes reach the private one directly, operators through the bastion (bastion.tf).
-  endpoint_private_access = true
-  endpoint_public_access  = false
+  # Nodes reach the private endpoint directly, operators through the bastion (bastion.tf). The public endpoint is
+  # off unless api_public_cidrs names the /32 addresses allowed to reach it (a read-only scanner, never operators).
+  endpoint_private_access      = true
+  endpoint_public_access       = local.eks_endpoint_public_access
+  endpoint_public_access_cidrs = local.eks_endpoint_public_access_cidrs
   security_group_additional_rules = {
     bastion_to_api = {
       description              = "Operators to the Kubernetes API, through the SSM bastion"

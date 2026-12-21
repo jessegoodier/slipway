@@ -101,3 +101,17 @@ variable "substrate_db_secret_version" {
   type        = number
   default     = 1
 }
+
+variable "api_public_cidrs" {
+  description = "CIDRs allowed to reach the public EKS API endpoint. Empty (the default) keeps the endpoint private-only. Set only for a read-only scanner's fixed egress addresses, as /32s; operators use the bastion."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for c in var.api_public_cidrs :
+      can(cidrhost(c, 0)) && !strcontains(c, ":") && endswith(c, "/32") && c != "0.0.0.0/32"
+    ])
+    error_message = "api_public_cidrs must be valid single-host IPv4 /32 CIDRs (e.g. 203.0.113.10/32)."
+  }
+}

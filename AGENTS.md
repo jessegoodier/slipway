@@ -200,8 +200,8 @@ and verify the local tip matches the final PR head or that its changes are inclu
 
 ## Rolling out merged changes
 
-- **The EKS API is private.** `just kubeconfig` sets up a context that tunnels through SSM (scripts/eks_tunnel.py; needs
-  `session-manager-plugin`). If the tunnel fails, fix it; don't open a public endpoint.
+- **The EKS API is private by default.** `just kubeconfig` sets up a context that tunnels through SSM (scripts/eks_tunnel.py; needs
+  `session-manager-plugin`). If the tunnel fails, fix it; don't open a public endpoint for operators. `api_public_cidrs` is only for a read-only scanner's fixed addresses.
 - **Cluster asleep?** `aws eks describe-cluster --name eks-quark8s-1` says ResourceNotFound. A fresh worktree has no
   `.terraform/`: run `just tf-init` first (state is in S3). Before `just wake yes`, review
   `terraform plan -var hibernate=false`; `yes` auto-approves both applies.

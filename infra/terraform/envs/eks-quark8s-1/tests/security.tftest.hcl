@@ -1,5 +1,5 @@
 # Offline security-policy tests for eks-quark8s-1 (no AWS credentials required).
-# Asserts IAM trust/condition invariants, private EKS/bastion posture, prompt-log bucket protections,
+# Asserts IAM trust/condition invariants, private EKS/bastion posture (and that the public API CIDR list refuses wide ranges), prompt-log bucket protections,
 # and the opt-in AWS Budgets Bedrock hard-stop kill switch.
 
 mock_provider "aws" {
@@ -116,6 +116,11 @@ run "default_security_invariants" {
   assert {
     condition     = length(aws_budgets_budget.bedrock) == 0 && length(aws_budgets_budget_action.bedrock_stop) == 0 && length(aws_iam_policy.bedrock_stop) == 0
     error_message = "Bedrock budget hard-stop resources must stay disabled when enable_bedrock is false."
+  }
+
+  assert {
+    condition     = !local.eks_endpoint_public_access && local.eks_endpoint_public_access_cidrs == null
+    error_message = "EKS API endpoint must remain private-only (with null public CIDRs) when api_public_cidrs is empty."
   }
 }
 
@@ -381,4 +386,47 @@ run "bundled_database_cannot_hibernate" {
   }
 
   expect_failures = [var.substrate_database]
+}
+
+run "api_public_cidrs_allows_listed_host_addresses" {
+  command = plan
+
+  variables {
+    api_public_cidrs = ["203.0.113.10/32", "203.0.113.11/32"]
+  }
+
+  assert {
+    condition     = local.eks_endpoint_public_access && local.eks_endpoint_public_access_cidrs == tolist(["203.0.113.10/32", "203.0.113.11/32"])
+    error_message = "Setting api_public_cidrs must enable the public endpoint for exactly the listed /32 CIDRs."
+  }
+}
+
+run "api_public_cidrs_refuse_the_whole_internet" {
+  command = plan
+
+  variables {
+    api_public_cidrs = ["0.0.0.0/0"]
+  }
+
+  expect_failures = [var.api_public_cidrs]
+}
+
+run "api_public_cidrs_refuse_wide_ranges" {
+  command = plan
+
+  variables {
+    api_public_cidrs = ["10.0.0.0/8"]
+  }
+
+  expect_failures = [var.api_public_cidrs]
+}
+
+run "api_public_cidrs_refuse_non_host_cidrs" {
+  command = plan
+
+  variables {
+    api_public_cidrs = ["203.0.113.0/24"]
+  }
+
+  expect_failures = [var.api_public_cidrs]
 }
