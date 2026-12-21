@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>quark8s team agents</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --background: #101719;
+      --foreground: #edf2ec;
+      --muted-text: #a7b6b4;
+      --line: #35484a;
+      --surface: #172124;
+      --raised: #1e2d30;
+      --flow: #9ad9ef;
+      --apply: #c5e7a2;
+      --untrusted: #f6c88e;
+      --sandbox: #f2a3a3;
+      --radius: 12px;
+      --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: var(--background); color: var(--foreground); font: 1rem/1.55 system-ui, sans-serif; }
+    main { width: min(100% - 3rem, 72rem); margin: auto; padding-block: clamp(2rem, 6vw, 4.5rem) 3rem; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(2rem, 6vw, 3.75rem); font-weight: 650; letter-spacing: -.055em; line-height: 1.05; }
+    h2 { font-size: clamp(1.375rem, 3vw, 1.875rem); letter-spacing: -.025em; margin-bottom: .75rem; }
+    h3 { font-size: 1.02rem; margin-bottom: .4rem; }
+    p, li { max-width: 76ch; }
+    code { font-family: var(--mono); font-size: .86em; overflow-wrap: anywhere; }
+    a { color: var(--flow); text-underline-offset: .24em; }
+    a:focus-visible { outline: 2px solid var(--flow); outline-offset: 4px; }
+    header p { color: var(--muted-text); margin-top: .85rem; }
+    .status { display: inline-block; margin-top: 1rem; border: 1px solid var(--untrusted); color: var(--untrusted);
+      border-radius: 999px; padding: .1rem .7rem; font: 500 .8rem/1.6 var(--mono); }
+    section { margin-top: 2.6rem; }
+    .lead { color: var(--muted-text); margin-bottom: 1rem; }
+
+    .rule { border: 1px solid var(--line); border-left: 3px solid var(--apply); border-radius: var(--radius);
+      background: var(--surface); padding: 1.1rem 1.3rem; margin-top: 2rem; }
+    .rule strong { font-size: 1.12rem; }
+    .rule p { color: var(--muted-text); margin-top: .4rem; }
+
+    .figure { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: .8rem;
+      overflow-x: auto; }
+    .figure svg { display: block; width: 100%; min-width: 760px; height: auto; }
+    .zone { fill: none; stroke: var(--line); stroke-dasharray: 4 4; }
+    .zone-label { fill: var(--muted-text); font: 600 12px var(--mono); letter-spacing: .04em; text-transform: uppercase; }
+    .box { fill: var(--raised); stroke: var(--line); }
+    .box.new { stroke: var(--flow); }
+    .box.sandbox { fill: #2a1d1f; stroke: var(--sandbox); stroke-dasharray: 5 3; }
+    .box.ext { fill: var(--background); }
+    .t { fill: var(--foreground); font: 600 14px system-ui, sans-serif; }
+    .s { fill: var(--muted-text); font: 11.5px system-ui, sans-serif; }
+    .wire { fill: none; stroke: var(--flow); stroke-width: 1.6; }
+    .wire.untrusted { stroke: var(--untrusted); }
+    .wire.apply { stroke: var(--apply); }
+    .wire.ctl { stroke: var(--muted-text); stroke-dasharray: 5 4; }
+    .badge circle { fill: var(--background); stroke: var(--flow); }
+    .badge.untrusted circle { stroke: var(--untrusted); }
+    .badge.apply circle { stroke: var(--apply); }
+    .badge text { fill: var(--foreground); font: 700 11px var(--mono); text-anchor: middle; dominant-baseline: central; }
+    .wl { fill: var(--muted-text); font: 11px var(--mono); }
+    .legend { display: flex; flex-wrap: wrap; gap: .4rem 1.3rem; margin-top: .7rem; font-size: .82rem; color: var(--muted-text); }
+    .legend span::before { content: ""; display: inline-block; width: 1.4rem; height: 0; border-top: 2px solid var(--c);
+      vertical-align: middle; margin-right: .4rem; }
+    .legend .dash::before { border-top-style: dashed; }
+
+    ol.steps { list-style: none; padding: 0; margin: 0; counter-reset: step; display: grid; gap: .55rem; }
+    ol.steps li { counter-increment: step; display: grid; grid-template-columns: 2rem minmax(0, 1fr); gap: .8rem;
+      border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: .8rem 1rem; max-width: none; }
+    ol.steps li::before { content: counter(step); font: 700 .85rem/2rem var(--mono); text-align: center; width: 2rem; height: 2rem;
+      border-radius: 50%; border: 1px solid var(--c, var(--flow)); color: var(--foreground); }
+    ol.steps .who { font-weight: 600; }
+    ol.steps .auth { display: block; color: var(--muted-text); font-size: .88rem; margin-top: .2rem; }
+    ol.steps .auth b { color: var(--c, var(--flow)); font-weight: 600; }
+
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: .8rem; }
+    .card { border: 1px solid var(--line); border-top: 2px solid var(--c, var(--flow)); border-radius: var(--radius);
+      background: var(--surface); padding: 1rem 1.1rem; }
+    .card .tag { font: 500 .72rem/1.4 var(--mono); color: var(--c, var(--flow)); text-transform: uppercase; letter-spacing: .05em; }
+    .card h3 { margin-top: .3rem; }
+    .card dl { margin: .5rem 0 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem .7rem; font-size: .9rem; }
+    .card dt { color: var(--muted-text); }
+    .card dd { margin: 0; }
+    .card ul { margin: .45rem 0 0; padding-left: 1.1rem; font-size: .92rem; }
+    .card li { margin-top: .25rem; }
+
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); }
+    table { border-collapse: collapse; width: 100%; min-width: 40rem; font-size: .9rem; background: var(--surface); }
+    th, td { text-align: left; vertical-align: top; padding: .6rem .8rem; border-bottom: 1px solid var(--line); }
+    th { color: var(--muted-text); font-weight: 600; background: var(--raised); }
+    tr:last-child td { border-bottom: 0; }
+    td:first-child { font-weight: 600; white-space: nowrap; }
+
+    footer { margin-top: 2.6rem; font-size: .84rem; color: var(--muted-text); }
+    footer a { color: inherit; }
+
+    @media (max-width: 760px) { main { width: calc(100% - 2rem); } }
+    @media print {
+      :root { color-scheme: light; --background: white; --foreground: #172124; --muted-text: #35484a; --line: #9aadaa;
+        --surface: white; --raised: #edf2f1; --flow: #075271; --apply: #365b28; --untrusted: #794b14; --sandbox: #8a2f2f; }
+      .box.sandbox { fill: #fbeeee; }
+      main { width: 100%; padding: 0; }
+      section, .card, ol.steps li { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>quark8s team agents</h1>
+    <p>A GitHub issue webhook assigned to a sandboxed triage agent, built from the parts quark8s already runs.</p>
+    <span class="status">proposed · not built</span>
+  </header>
+
+  <div class="rule">
+    <strong>The agent reads and proposes. Deterministic code decides what happens on GitHub.</strong>
+    <p>The agent's input is an issue body anyone can write, so prompt injection is assumed to succeed. Safety comes from
+      what the agent cannot do: it holds no credential, reaches four hostnames, runs in a fresh actor per task, and its
+      only output is a JSON proposal that a policy table checks before anything is applied.</p>
+  </div>
+
+  <section aria-labelledby="arch-heading">
+    <h2 id="arch-heading">Components and flow</h2>
+    <div class="figure">
+      <svg viewBox="0 0 1080 580" role="img" aria-labelledby="svg-title svg-desc">
+        <title id="svg-title">Team agent architecture</title>
+        <desc id="svg-desc">GitHub sends a signed webhook through the Envoy edge to github-webhook, which writes a task to
+          DynamoDB. workspace-gateway polls the queue and creates a sandboxed actor through ate-api. The actor reaches
+          agent-tasks, GitHub and the FinOps proxy only through atenet-egress, which injects identities and tokens.
+          agent-tasks validates the proposal and applies allowed actions to GitHub.</desc>
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" style="fill: var(--flow)"/></marker>
+          <marker id="ar-u" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" style="fill: var(--untrusted)"/></marker>
+          <marker id="ar-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" style="fill: var(--apply)"/></marker>
+          <marker id="ar-c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" style="fill: var(--muted-text)"/></marker>
+        </defs>
+
+        <!-- zones -->
+        <rect class="zone" x="8" y="20" width="190" height="552" rx="10"/>
+        <text class="zone-label" x="20" y="42">External</text>
+        <rect class="zone" x="206" y="20" width="166" height="140" rx="10"/>
+        <text class="zone-label" x="218" y="42">Public edge</text>
+        <rect class="zone" x="380" y="20" width="428" height="552" rx="10"/>
+        <text class="zone-label" x="392" y="42">agent-system</text>
+        <rect class="zone" x="816" y="20" width="256" height="552" rx="10"/>
+        <text class="zone-label" x="828" y="42">ate-system · sandbox</text>
+
+        <!-- wires (drawn under boxes) -->
+        <path class="wire untrusted" d="M185 92H213" marker-end="url(#ar-u)"/>
+        <path class="wire untrusted" d="M360 92H393" marker-end="url(#ar-u)"/>
+        <path class="wire" d="M575 92H608" marker-end="url(#ar)"/>
+        <path class="wire ctl" d="M700 200V126" marker-end="url(#ar-c)"/>
+        <path class="wire ctl" d="M790 232H808V92H828" marker-end="url(#ar-c)"/>
+        <path class="wire ctl" d="M942 124V188" marker-end="url(#ar-c)"/>
+        <path class="wire" d="M942 280V328" marker-end="url(#ar)"/>
+        <path class="wire" d="M830 362H792" marker-end="url(#ar)"/>
+        <path class="wire" d="M850 394V462H792" marker-end="url(#ar)"/>
+        <path class="wire" d="M890 394V527H485V496" marker-end="url(#ar)"/>
+        <path class="wire" d="M1010 394V555H102V486" marker-end="url(#ar)"/>
+        <path class="wire apply" d="M395 462H187" marker-end="url(#ar-a)"/>
+
+        <!-- boxes -->
+        <rect class="box ext" x="20" y="60" width="165" height="64" rx="8"/>
+        <text class="t" x="32" y="86">GitHub</text>
+        <text class="s" x="32" y="106">triage App webhook</text>
+
+        <rect class="box ext" x="20" y="420" width="165" height="64" rx="8"/>
+        <text class="t" x="32" y="446">api.github.com</text>
+        <text class="s" x="32" y="466">issues · labels · comments</text>
+
+        <rect class="box" x="215" y="60" width="145" height="64" rx="8"/>
+        <text class="t" x="227" y="86">Envoy edge</text>
+        <text class="s" x="227" y="106">Exact /github/webhook</text>
+
+        <rect class="box new" x="395" y="60" width="180" height="64" rx="8"/>
+        <text class="t" x="407" y="86">github-webhook</text>
+        <text class="s" x="407" y="106">HMAC · intake policy</text>
+
+        <rect class="box new" x="610" y="60" width="180" height="64" rx="8"/>
+        <text class="t" x="622" y="86">DynamoDB agent-tasks</text>
+        <text class="s" x="622" y="106">tasks · repo policy · counters</text>
+
+        <rect class="box" x="610" y="200" width="180" height="64" rx="8"/>
+        <text class="t" x="622" y="226">workspace-gateway</text>
+        <text class="s" x="622" y="246">team task controller</text>
+
+        <rect class="box" x="830" y="60" width="225" height="64" rx="8"/>
+        <text class="t" x="842" y="86">ate-api</text>
+        <text class="s" x="842" y="106">create / delete task actor</text>
+
+        <rect class="box sandbox" x="830" y="190" width="225" height="90" rx="8"/>
+        <text class="t" x="842" y="216">actor task-&lt;id&gt;</text>
+        <text class="s" x="842" y="236">atespace t-triage · gVisor</text>
+        <text class="s" x="842" y="254">fresh per task · no credentials</text>
+        <text class="s" x="842" y="270">read tools only · 15 min deadline</text>
+
+        <rect class="box" x="830" y="330" width="225" height="64" rx="8"/>
+        <text class="t" x="842" y="356">atenet-egress</text>
+        <text class="s" x="842" y="376">4 hostnames · injects identity</text>
+
+        <rect class="box" x="610" y="330" width="180" height="64" rx="8"/>
+        <text class="t" x="622" y="356">credential provider</text>
+        <text class="s" x="622" y="376">read-only token, 1 repo</text>
+
+        <rect class="box new" x="395" y="430" width="180" height="64" rx="8"/>
+        <text class="t" x="407" y="456">agent-tasks</text>
+        <text class="s" x="407" y="476">proposal policy · apply</text>
+
+        <rect class="box" x="610" y="430" width="180" height="64" rx="8"/>
+        <text class="t" x="622" y="456">bedrock-finops-proxy</text>
+        <text class="s" x="622" y="476">team quota → Bedrock</text>
+
+        <!-- wire labels -->
+        <text class="wl" x="811" y="353" text-anchor="middle">mTLS</text>
+        <text class="wl" x="600" y="520">actor JWT</text>
+        <text class="wl" x="420" y="548">placeholder → read-only token</text>
+        <text class="wl" x="200" y="454">issues:write, 1 repo</text>
+
+        <!-- step badges -->
+        <g class="badge untrusted"><circle cx="199" cy="92" r="10"/><text x="199" y="92">1</text></g>
+        <g class="badge"><circle cx="592" cy="92" r="10"/><text x="592" y="92">2</text></g>
+        <g class="badge"><circle cx="700" cy="162" r="10"/><text x="700" y="162">3</text></g>
+        <g class="badge"><circle cx="808" cy="160" r="10"/><text x="808" y="160">4</text></g>
+        <g class="badge"><circle cx="942" cy="305" r="10"/><text x="942" y="305">5</text></g>
+        <g class="badge"><circle cx="700" cy="527" r="10"/><text x="700" y="527">6</text></g>
+        <g class="badge"><circle cx="300" cy="555" r="10"/><text x="300" y="555">7</text></g>
+        <g class="badge"><circle cx="820" cy="462" r="10"/><text x="820" y="462">8</text></g>
+        <g class="badge apply"><circle cx="372" cy="462" r="10"/><text x="372" y="462">9</text></g>
+      </svg>
+    </div>
+    <div class="legend" aria-hidden="true">
+      <span style="--c: var(--untrusted)">untrusted input</span>
+      <span style="--c: var(--flow)">data flow</span>
+      <span class="dash" style="--c: var(--muted-text)">control (scheduling)</span>
+      <span style="--c: var(--apply)">the only GitHub write</span>
+      <span style="--c: var(--flow)">blue outline = new component</span>
+      <span class="dash" style="--c: var(--sandbox)">sandbox</span>
+    </div>
+  </section>
+
+  <section aria-labelledby="flow-heading">
+    <h2 id="flow-heading">Flow, hop by hop</h2>
+    <ol class="steps">
+      <li style="--c: var(--untrusted)"><div><span class="who">GitHub → Envoy → github-webhook</span>
+        An <code>issues.opened</code> or <code>reopened</code> delivery arrives at <code>/github/webhook</code>, the one
+        public route that skips oauth2-proxy (it is registered with GitHub, like <code>/github/callback</code>).
+        <span class="auth"><b>Auth:</b> HMAC-SHA256 over the raw body, constant-time compare, then the intake policy.</span></div></li>
+      <li><div><span class="who">github-webhook → DynamoDB</span>
+        Writes a task holding only repo, issue number, action and delivery id, never the issue text.
+        <span class="auth"><b>Auth:</b> Pod Identity role limited to the table and the webhook secret. Conditional puts dedupe deliveries and issue events.</span></div></li>
+      <li style="--c: var(--muted-text)"><div><span class="who">workspace-gateway ← DynamoDB</span>
+        The leader replica's team task controller claims a queued task and sets a 15-minute deadline.
+        <span class="auth"><b>Auth:</b> conditional update <code>queued → running</code>, so one task runs once.</span></div></li>
+      <li style="--c: var(--muted-text)"><div><span class="who">workspace-gateway → ate-api → actor</span>
+        Creates actor <code>task-&lt;id&gt;</code> in atespace <code>t-triage</code> from the team template and egress policy.
+        <span class="auth"><b>Auth:</b> the gateway's existing ServiceAccount token. No new caller on the router allowlist.</span></div></li>
+      <li><div><span class="who">actor → atenet-egress</span>
+        Every outbound call leaves through egress. The policy has no passthrough: four hostnames, everything else refused.
+        <span class="auth"><b>Auth:</b> the actor holds only placeholders; egress swaps them for the real identity.</span></div></li>
+      <li><div><span class="who">atenet-egress → agent-tasks</span>
+        The actor pulls its task and later posts its proposal.
+        <span class="auth"><b>Auth:</b> actor JWT (audience <code>agent-tasks</code>); atespace must be <code>t-triage</code> and the actor name must match the task.</span></div></li>
+      <li><div><span class="who">atenet-egress → api.github.com</span>
+        The agent reads the issue, labels, similar issues and the code.
+        <span class="auth"><b>Auth:</b> installation token from the credential provider (mTLS, pinned to egress), narrowed to <code>issues:read, contents:read</code> on the task's repo for 1 hour.</span></div></li>
+      <li><div><span class="who">atenet-egress → bedrock-finops-proxy → Bedrock</span>
+        Model calls, through a tagged application inference profile.
+        <span class="auth"><b>Auth:</b> actor JWT; <code>t-triage</code> maps to a team principal with a daily quota and a per-task cap.</span></div></li>
+      <li style="--c: var(--apply)"><div><span class="who">agent-tasks → api.github.com</span>
+        Validates the proposal against the repo's policy and applies only what passes: add labels, post or edit one comment. Then the controller deletes the actor.
+        <span class="auth"><b>Auth:</b> its own token, <code>issues:write</code> on that repo only. Invalid proposal: nothing applied.</span></div></li>
+    </ol>
+  </section>
+
+  <section aria-labelledby="comp-heading">
+    <h2 id="comp-heading">Components</h2>
+    <p class="lead">Three new pieces (blue), four existing ones extended. What each holds is chosen so a compromise of one is small.</p>
+    <div class="grid">
+      <div class="card"><span class="tag">new · public</span><h3>github-webhook</h3>
+        <dl><dt>Holds</dt><dd>the triage App's webhook secret</dd>
+          <dt>Cannot</dt><dd>reach ate-api, KMS, GitHub or any actor</dd>
+          <dt>Worst case</dt><dd>queues tasks, bounded by per-repo caps</dd></dl></div>
+      <div class="card"><span class="tag">new</span><h3>agent-tasks</h3>
+        <dl><dt>Holds</dt><dd>the triage App private key</dd>
+          <dt>Reached by</dt><dd>atenet-egress only, with an actor JWT</dd>
+          <dt>Does</dt><dd>serves tasks, validates proposals, makes the only GitHub writes</dd></dl></div>
+      <div class="card"><span class="tag">new</span><h3>DynamoDB agent-tasks</h3>
+        <dl><dt>Stores</dt><dd>tasks, proposals, decisions, per-repo settings, counters, kill switch</dd>
+          <dt>Retention</dt><dd>tasks 90 days; dedupe keys 7 days</dd></dl></div>
+      <div class="card" style="--c: var(--sandbox)"><span class="tag">new · sandbox</span><h3>Team actor <code>t-triage/task-&lt;id&gt;</code></h3>
+        <dl><dt>Holds</dt><dd>nothing: placeholder tokens only</dd>
+          <dt>Lifetime</dt><dd>one task, 15 minutes, then deleted</dd>
+          <dt>Tools</dt><dd>read-only; output is a JSON proposal</dd></dl></div>
+      <div class="card" style="--c: var(--muted-text)"><span class="tag">extended</span><h3>workspace-gateway</h3>
+        <ul><li>team task controller beside the idle controller (leader only)</li>
+          <li><code>/quark8s/admin/agents</code>: repos, allowed labels, caps, runs, kill switch (<code>isAdmin</code>)</li></ul></div>
+      <div class="card" style="--c: var(--muted-text)"><span class="tag">extended</span><h3>github-credential-provider</h3>
+        <ul><li><code>t-</code> actors get <code>team-token/*</code> for their task's repo</li>
+          <li>never a user token for a team actor, never a team token for a user</li></ul></div>
+      <div class="card" style="--c: var(--muted-text)"><span class="tag">extended</span><h3>bedrock-finops-proxy</h3>
+        <ul><li>explicit atespace table: <code>u-</code> user, <code>t-</code> team, else refused</li>
+          <li>team daily quota and a per-actor (per-task) cap</li></ul></div>
+      <div class="card" style="--c: var(--muted-text)"><span class="tag">separate app</span><h3>GitHub App <code>quark8s-triage</code></h3>
+        <ul><li><code>metadata:read</code>, <code>issues:write</code>, <code>contents:read</code>, nothing else</li>
+          <li>its permissions cap every token it mints, even if narrowing has a bug</li>
+          <li>installed only on repos chosen for triage</li></ul></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="sec-heading">
+    <h2 id="sec-heading">Security mechanisms</h2>
+    <div class="grid">
+      <div class="card" style="--c: var(--untrusted)"><span class="tag">inbound</span><h3>Is the delivery real, and do we act on it?</h3>
+        <ul><li>refuse to start without the secret; 1 MiB body cap</li>
+          <li>HMAC on the raw body, constant-time</li>
+          <li>event, installation, enabled repo, sender not the bot</li>
+          <li>dedupe on delivery id <em>and</em> on the issue event, because the delivery id header is unsigned</li>
+          <li>per-repo daily and per-sender hourly caps</li></ul></div>
+      <div class="card" style="--c: var(--sandbox)"><span class="tag">containment</span><h3>What the agent can reach</h3>
+        <ul><li>gVisor actor in its own atespace</li>
+          <li>fresh per task: nothing persists to poison the next run</li>
+          <li>egress: <code>api.github.com</code>, <code>github.com</code>, FinOps proxy, agent-tasks; no passthrough</li>
+          <li>fixed runner does the I/O; model gets read tools, no shell</li>
+          <li>15-minute deadline, per-task spend cap</li></ul></div>
+      <div class="card"><span class="tag">credentials</span><h3>What each token can do</h3>
+        <ul><li>agent: read-only, one repo, 1 hour, injected at egress</li>
+          <li>apply: <code>issues:write</code>, one repo, held by agent-tasks</li>
+          <li>reads and writes stay in one repo, so nothing crosses from private to public</li></ul></div>
+      <div class="card" style="--c: var(--apply)"><span class="tag">output</span><h3>What reaches GitHub</h3>
+        <ul><li>schema-checked JSON, unknown fields rejected</li>
+          <li>labels from the repo's allowed set, add only, at most 5</li>
+          <li>one comment, at most 4000 chars, automated-triage header</li>
+          <li>mentions rendered as code, images removed, outside links neutralized</li>
+          <li>no close, lock, assign, transfer or edit in the schema at all</li></ul></div>
+      <div class="card"><span class="tag">platform</span><h3>Caller identity on every hop</h3>
+        <ul><li>actor JWT to agent-tasks and the FinOps proxy</li>
+          <li>mTLS, pinned SPIFFE ID, egress to credential provider</li>
+          <li>default-deny NetworkPolicy, named allows, probe rows for allows and denies</li>
+          <li>router allowlist unchanged</li></ul></div>
+      <div class="card" style="--c: var(--muted-text)"><span class="tag">operations</span><h3>Audit and stop</h3>
+        <ul><li>each task keeps delivery, actor, proposal, decisions, applied actions, cost</li>
+          <li>prompts in the FinOps S3 log</li>
+          <li>global and per-repo kill switch, checked independently at intake, scheduling and apply</li></ul></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="threat-heading">
+    <h2 id="threat-heading">Threats and answers</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Threat</th><th>What stops it</th></tr></thead>
+        <tbody>
+          <tr><td>Forged webhook</td><td>HMAC signature; 401 and nothing stored</td></tr>
+          <tr><td>Replayed webhook</td><td>dedupe on delivery id and on repo + issue + action + <code>updated_at</code></td></tr>
+          <tr><td>Issue spam to burn budget</td><td>per-repo and per-sender caps at intake; team quota and per-task cap in the FinOps proxy</td></tr>
+          <tr><td>Prompt injection: "close all issues"</td><td>agent has no write token; schema has no close; policy rejects anything else</td></tr>
+          <tr><td>Injection: exfiltrate code</td><td>token reads one repo; output goes to the same repo; images and outside links stripped; egress limited to four hosts</td></tr>
+          <tr><td>Injection: page everyone</td><td>mentions rendered as code</td></tr>
+          <tr><td>Injection persists to the next task</td><td>fresh actor per task, no durable directory</td></tr>
+          <tr><td>Bot triggers itself</td><td>deliveries from the bot account are ignored</td></tr>
+          <tr><td>Compromised github-webhook</td><td>it holds only the webhook secret; can queue tasks, nothing more</td></tr>
+          <tr><td>Team actor reaches a user workspace</td><td>no new router allowlist caller; actors dial only atenet-egress</td></tr>
+          <tr><td>Team actor gets a user's token</td><td>credential provider table: <code>t-</code> never gets <code>user-token/*</code></td></tr>
+          <tr><td>Token narrowing bug</td><td>separate App: its permissions are the hard ceiling</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section aria-labelledby="rollout-heading">
+    <h2 id="rollout-heading">Rollout</h2>
+    <ol class="steps">
+      <li><div><span class="who">Dry run</span> proposals and decisions on the admin page, nothing applied</div></li>
+      <li><div><span class="who">Labels only</span> on one pilot repository</div></li>
+      <li><div><span class="who">Comments</span> after a week of reviewed dry-run comments</div></li>
+      <li><div><span class="who">More team agents</span> reuse intake, controller and apply with their own template, egress policy and schema</div></li>
+    </ol>
+  </section>
+
+  <footer>
+    Full design, policy tables and open questions: <a href="team-agents.md">team-agents.md</a>
+    · <a href="architecture.md">architecture.md</a> · <a href="github-app.md">github-app.md</a>
+  </footer>
+</main>
+</body>
+</html>
