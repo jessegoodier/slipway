@@ -1,6 +1,6 @@
 # Cloud-side Bedrock spend circuit breaker (opt-in via bedrock_monthly_budget_usd).
 #
-# bedrock-finops-proxy enforces per-user daily limits in DynamoDB; this AWS Budgets action is the independent
+# bedrock-finops-proxy enforces per-user daily limits in each team's database; this AWS Budgets action is the independent
 # account-level backstop in case of a metering bug or runaway loop. At 100% actual monthly spend, AWS Budgets
 # automatically attaches a standalone Deny bedrock:InvokeModel* policy to the bedrock_invoker role.
 #

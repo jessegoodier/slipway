@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"shared/team"
 )
 
 // dnsLabel is Substrate's resources.IsValidResourceName (RFC 1123 label).
@@ -45,9 +47,11 @@ type gateway struct {
 	appHost       string        // APP_WORKSPACE_HOST: where the Quark apps reach the workspace; "": no app pairing
 	personas      *personaSet   // what an admin may pick when creating a workspace (persona.go)
 	bedrockGroups adminGroups   // only these SSO groups may provision Bedrock access
+	team          team.ID       // this install's team (TEAM): every atespace it acts on is <team>-u-<user>
 	teams         teams         // SSO group -> persona for new workspaces (persona.go); none: personas.def
 	groupsHeader  string        // set by oauth2-proxy, like emailHeader
 	admins        adminGroups   // SSO groups of the admins (persona.go)
+	signIn        adminGroups   // SIGN_IN_GROUPS: whom oauth2-proxy lets in; only for recordsGroup (persona.go)
 	multi         adminGroups   // MULTI_WORKSPACE_GROUPS: may have extra workspaces without being an admin (persona.go)
 	idle          *idleConfig   // nil: idle suspend off (IDLE_TIMEOUT=0), no settings section
 	waker         actorWaker    // nil: proxy without checking the actor's state first (waking.go)
@@ -61,7 +65,7 @@ type gateway struct {
 	updateDrain  time.Duration     // defaultUpdateDrain (dashboard.go); tests shorten it
 
 	mu    sync.Mutex
-	ready map[string]cachedWorkspace // email (or "USER#<id>") -> ready workspace, so proxied requests skip DynamoDB
+	ready map[string]cachedWorkspace // email (or "USER#<id>") -> ready workspace, so proxied requests skip the database
 	// labels: user id -> host label (and GitHub login) this replica last pushed, so refreshHostLabel only sends changes.
 	labels       map[string]string
 	sshRefreshed map[string]time.Time   // user id -> last opportunistic SSH key refresh
@@ -76,7 +80,7 @@ type cachedWorkspace struct {
 }
 
 // readyTTL bounds how long a deleted, reassigned or updating workspace keeps being served from the cache.
-// scripts/workspace.py waits a little longer than this (GATEWAY_DRAIN_S) after marking a workspace updating.
+// Updates wait a little longer than this (defaultUpdateDrain, dashboard.go) after marking a workspace updating.
 const readyTTL = 10 * time.Second
 
 func newGateway(emailHeader string, reg registry, prov provisioner, actorPort int, d *routerDialer) *gateway {
@@ -290,7 +294,7 @@ func (g *gateway) noteVisitor(ws *workspace, email string, r *http.Request) {
 	}
 	g.ssoNoted[email] = now
 	g.mu.Unlock()
-	groups := storedGroups(groupList(r.Header.Values(g.groupsHeader)), g.admins)
+	groups := g.storedGroups(r)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -300,7 +304,7 @@ func (g *gateway) noteVisitor(ws *workspace, email string, r *http.Request) {
 	}()
 }
 
-// noteSSOSeen records the user's corporate SSO visit on USER#<id> at most once per hour.
+// noteSSOSeen records the user's corporate SSO visit at most once per hour.
 // Called ONLY on requests authenticated by oauth2-proxy (never by traffic that reaches the workspace directly).
 func (g *gateway) noteSSOSeen(ws *workspace) {
 	if ws == nil {
@@ -340,7 +344,7 @@ func (g *gateway) mayUseExtraWorkspaces(r *http.Request) bool {
 // noteGroups saves the request's SSO groups on ws's user when they differ from the stored ones. No header (GROUPS_HEADER
 // unset upstream) leaves the stored groups alone: oauth2-proxy only lets in users who are in an allowed group.
 func (g *gateway) noteGroups(ws *workspace, r *http.Request) {
-	groups := storedGroups(groupList(r.Header.Values(g.groupsHeader)), g.admins)
+	groups := g.storedGroups(r)
 	if ws == nil || groups == "" || groups == ws.Groups {
 		return
 	}
@@ -404,3 +408,6 @@ opens your workspace when it is back.</p></div></div>%s`,
 func page(w http.ResponseWriter, code int, msg string) {
 	shell(w, code, http.StatusText(code), "<p>"+html.EscapeString(msg)+"</p>")
 }
+
+// extraKey is g.ready's key of an extra workspace.
+func extraKey(user, name string) string { return "WS#" + user + "#" + name }

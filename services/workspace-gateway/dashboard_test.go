@@ -91,11 +91,11 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 
 func TestChangelog(t *testing.T) {
 	t.Run("the repo's files", func(t *testing.T) {
-		c, err := loadChangelog("../../k8s/workspaces")
+		c, err := loadChangelog(testTemplates)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(c.entries) == 0 || c.imageOf("workspace-base-v26") == "" {
+		if len(c.entries) == 0 {
 			t.Fatalf("empty: %+v", c)
 		}
 		for i := 1; i < len(c.entries); i++ {
@@ -118,7 +118,6 @@ func TestChangelog(t *testing.T) {
 - {version: 0.4.0, title: eng only, changes: [c], personas: [engineering]}
 - {version: 0.4.1, title: all, changes: [d]}
 `,
-		imageVersionsFile: "workspace-base-v1: 0.3.9\nworkspace-base-v2: 0.4.1\n",
 	})
 	c, err := loadChangelog(dir)
 	if err != nil {
@@ -147,16 +146,12 @@ func TestChangelog(t *testing.T) {
 	if got := versions(c.recent("base", 2)); !slices.Equal(got, []string{"0.4.1", "0.3.10"}) {
 		t.Errorf("recent: %v", got)
 	}
-	if c.imageOf("workspace-base-v2") != "0.4.1" || c.imageOf("workspace-base-v9") != "" || (*changelog)(nil).imageOf("workspace-base-v9") != "" {
-		t.Error("imageOf")
-	}
 
 	if c, err := loadChangelog(t.TempDir()); err != nil || len(c.entries) != 0 {
 		t.Errorf("missing files: %v %+v", err, c)
 	}
 	for name, body := range map[string]string{
-		changelogFile:     "- {version: v1, title: x}\n",
-		imageVersionsFile: "workspace-base-v1: latest\n",
+		changelogFile: "- {version: v1, title: x}\n",
 	} {
 		bad := t.TempDir()
 		writeFiles(t, bad, map[string]string{name: body})
@@ -171,22 +166,20 @@ func TestChangelog(t *testing.T) {
 	}
 }
 
-func TestKindImageVersion(t *testing.T) {
+func TestImageOf(t *testing.T) {
 	for name, want := range map[string]string{
-		"workspace-base-v40445740":          "0.4.4",
-		"workspace-bedrock-users-v31012345": "0.3.10",
-		"workspace-base-v1000000001":        "1.0.0",
-		"workspace-base-v26":                "", // an EKS template
-		"workspace-base-v12345":             "",
-		"other-v40445740":                   "",
+		"workspace-base-v40445740":               "0.4.4",
+		"workspace-engineering-v31012345":        "0.3.10",
+		"workspace-base-v1000000001":             "1.0.0",
+		"t3-br-workspace-engineering-v101234567": "0.10.12",
+		"workspace-base-v012345":                 "", // images without a version
+		"workspace-base-v26":                     "",
+		"workspace-base-v12345":                  "",
+		"other-v40445740":                        "",
 	} {
-		if got := kindImageVersion(name); got != want {
+		if got := imageOf(name); got != want {
 			t.Errorf("%s: %q, want %q", name, got, want)
 		}
-	}
-	c := &changelog{images: map[string]string{"workspace-base-v40445740": "9.9.9"}}
-	if c.imageOf("workspace-base-v40445740") != "9.9.9" || (*changelog)(nil).imageOf("workspace-base-v40445740") != "0.4.4" {
-		t.Error("the file wins, kind names are the fallback")
 	}
 }
 
@@ -206,36 +199,35 @@ func (f *fakeUpgrader) Upgrade(_ context.Context, ref actorRef, persona string, 
 	return f.err
 }
 
-// dashboardFixture: jane runs base v26 (base pins v27: an update with two releases) and an engineering extra kc-eng
-// on v5 (current); joe runs base v27 (current); nobody@ has no workspace.
+// dashboardFixture: jane runs base v31000001 (base pins v40400001: an update with two releases) and an engineering extra kc-eng
+// on v5 (current); joe runs base v40400001 (current); nobody@ has no workspace.
 func dashboardFixture(t *testing.T) (*gateway, *memRegistry, *fakeUpgrader) {
 	t.Helper()
 	g, reg := workspacesFixture(t)
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
-		"template-base.yaml":        "metadata:\n  name: workspace-base-v27\n",
-		"template-engineering.yaml": "metadata:\n  name: workspace-engineering-v5\n",
+		"template-base.yaml":        "metadata:\n  name: workspace-base-v40400001\n",
+		"template-engineering.yaml": "metadata:\n  name: workspace-engineering-v40400001\n",
 		changelogFile: `
 - {version: 0.4.4, date: "2026-12-10", title: Kiro everywhere, changes: [Kiro CLI in every persona]}
 - {version: 0.4.3, title: Verified downloads, changes: [Checksums]}
 - {version: 0.4.2, title: Engineering only, changes: [x], personas: [engineering]}
 - {version: 0.3.10, title: Old news, changes: [z]}
 `,
-		imageVersionsFile: "workspace-base-v26: 0.3.10\nworkspace-base-v27: 0.4.4\nworkspace-engineering-v5: 0.4.4\n",
 	})
-	g.templateDir = dir
+	g.team, g.templateDir = "acme", dir
 	var err error
 	if g.changes, err = loadChangelog(dir); err != nil {
 		t.Fatal(err)
 	}
 	g.liveTemplate = func(_ context.Context, ref actorRef) (string, error) {
 		switch ref.atespace + "/" + ref.name {
-		case "u-jane/workspace":
-			return "workspace-base-v26", nil
-		case "u-joe/workspace":
-			return "workspace-base-v27", nil
-		case "u-jane/kc-eng":
-			return "workspace-engineering-v5", nil
+		case "acme-u-jane/workspace":
+			return "workspace-base-v31000001", nil
+		case "acme-u-joe/workspace":
+			return "workspace-base-v40400001", nil
+		case "acme-u-jane/kc-eng":
+			return "workspace-engineering-v40400001", nil
 		}
 		return "", errors.New("unexpected actor " + ref.name)
 	}
@@ -259,7 +251,7 @@ func TestDashboard(t *testing.T) {
 
 	t.Run("up to date", func(t *testing.T) {
 		b := settingsGet(g, dashboardPath, "joe@example.org", testUsers).Body.String()
-		for _, want := range []string{`<h1 class="row">Dashboard</h1>`, "✓ Up to date", `<span class="mono">v27</span> <span class="muted">· image 0.4.4</span>`,
+		for _, want := range []string{`<h1 class="row">Dashboard</h1>`, "✓ Up to date", `<span class="mono">v40400001</span> <span class="muted">· image 0.4.4</span>`,
 			`<span class="pill current">You're on this</span>`, "Kiro everywhere", `href="/" target="_blank"`} {
 			if !strings.Contains(b, want) {
 				t.Errorf("lacks %q: %s", want, b)
@@ -274,7 +266,7 @@ func TestDashboard(t *testing.T) {
 
 	t.Run("update available", func(t *testing.T) {
 		b := settingsGet(g, dashboardPath, "jane@example.org", testUsers).Body.String()
-		for _, want := range []string{"Update available", `<span class="mono">v26 → v27</span>`, `role="tooltip">This is the backend settings version.`,
+		for _, want := range []string{"Update available", `<span class="mono">v31000001 → v40400001</span>`, `role="tooltip">This is the backend settings version.`,
 			"2 releases of changes: Kiro everywhere, and more",
 			`href="/quark8s/dashboard/update">Review update`, `<span class="pill update">New for you</span>`, "· image 0.3.10"} {
 			if !strings.Contains(b, want) {
@@ -288,7 +280,7 @@ func TestDashboard(t *testing.T) {
 
 	t.Run("extras for the multi-workspace group", func(t *testing.T) {
 		b := settingsGet(g, dashboardPath, "jane@example.org", testMulti).Body.String()
-		for _, want := range []string{`<h2 id="ws-kc-eng">kc-eng`, "u-jane/kc-eng", `<dd>engineering</dd>`, `<span class="pill creating">Creating</span>`,
+		for _, want := range []string{`<h2 id="ws-kc-eng">kc-eng`, "acme-u-jane/kc-eng", `<dd>engineering</dd>`, `<span class="pill creating">Creating</span>`,
 			`http-equiv="refresh"`} { // wip is being created
 			if !strings.Contains(b, want) {
 				t.Errorf("lacks %q: %s", want, b)
@@ -331,13 +323,13 @@ func updatePost(g http.Handler, email, groups, origin string, form url.Values) *
 func TestUpdateFlow(t *testing.T) {
 	g, reg, up := dashboardFixture(t)
 	const jane, origin = "jane@example.org", "https://t4.example"
-	confirm := url.Values{"to": {"workspace-base-v27"}, "confirm": {"1"}}
+	confirm := url.Values{"to": {"workspace-base-v40400001"}, "confirm": {"1"}}
 
 	b := settingsGet(g, updatePath, jane, testUsers).Body.String()
-	for _, want := range []string{"Update your main workspace", "<b>v26</b>", "<b>v27</b>", `role="tooltip">This is the backend settings version.`,
+	for _, want := range []string{"Update your main workspace", "<b>v31000001</b>", "<b>v40400001</b>", `role="tooltip">This is the backend settings version.`,
 		"base · image 0.3.10", "base · image 0.4.4",
 		"Kiro everywhere", "Verified downloads", "<details class=\"drawer new\" open>", "<b>Kept:</b>",
-		`<input type="hidden" name="to" value="workspace-base-v27">`, `name="confirm" value="1" required`} {
+		`<input type="hidden" name="to" value="workspace-base-v40400001">`, `name="confirm" value="1" required`} {
 		if !strings.Contains(b, want) {
 			t.Errorf("confirm page lacks %q: %s", want, b)
 		}
@@ -355,10 +347,10 @@ func TestUpdateFlow(t *testing.T) {
 	if w := updatePost(g, jane, testUsers, "https://evil.example", confirm); w.Code != http.StatusForbidden {
 		t.Errorf("cross-origin: %d", w.Code)
 	}
-	if b := updatePost(g, jane, testUsers, origin, url.Values{"to": {"workspace-base-v27"}}).Body.String(); !strings.Contains(b, "Confirm that you&#39;ve saved your work first.") {
+	if b := updatePost(g, jane, testUsers, origin, url.Values{"to": {"workspace-base-v40400001"}}).Body.String(); !strings.Contains(b, "Confirm that you&#39;ve saved your work first.") {
 		t.Errorf("unconfirmed: %s", b)
 	}
-	if b := updatePost(g, jane, testUsers, origin, url.Values{"to": {"workspace-base-v26"}, "confirm": {"1"}}).Body.String(); !strings.Contains(b, "A newer version came out") {
+	if b := updatePost(g, jane, testUsers, origin, url.Values{"to": {"workspace-base-v31000001"}, "confirm": {"1"}}).Body.String(); !strings.Contains(b, "A newer version came out") {
 		t.Errorf("stale review: %s", b)
 	}
 	if len(up.calls) != 0 {
@@ -372,7 +364,7 @@ func TestUpdateFlow(t *testing.T) {
 	// While it runs, a second confirm is refused (BeginUpdate) rather than starting another.
 	<-up.done
 	waitFor(t, func() bool { ws, _ := reg.Lookup(context.Background(), jane); return ws.Status == statusReady })
-	if !slices.Equal(up.calls, []string{"u-jane/workspace base"}) {
+	if !slices.Equal(up.calls, []string{"acme-u-jane/workspace base"}) {
 		t.Fatalf("upgrades %v", up.calls)
 	}
 	ws, _ := reg.Lookup(context.Background(), jane)
@@ -383,7 +375,7 @@ func TestUpdateFlow(t *testing.T) {
 		reg.mu.Lock()
 		defer reg.mu.Unlock()
 		return slices.ContainsFunc(reg.logs, func(e requestLog) bool {
-			return e.Action == "update" && e.Result == "ok" && e.Detail == "workspace-base-v26 -> workspace-base-v27"
+			return e.Action == "update" && e.Result == "ok" && e.Detail == "workspace-base-v31000001 -> workspace-base-v40400001"
 		})
 	})
 
@@ -470,7 +462,7 @@ func (f *upgradeControl) UpdateActor(_ context.Context, in *ateapi.UpdateActorRe
 
 func TestUpgradeRepointsActor(t *testing.T) {
 	pinned := func(t *testing.T) string {
-		tm, err := loadProto[ateapi.ActorTemplate](templatePath("../../k8s/workspaces", "base"))
+		tm, err := loadProto[ateapi.ActorTemplate](templatePath(testTemplates, "base"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -478,13 +470,13 @@ func TestUpgradeRepointsActor(t *testing.T) {
 	}(t)
 	run := func(state ateapi.ActorState, template string) (*upgradeControl, []string, error) {
 		fc := &upgradeControl{actor: &ateapi.Actor{
-			Metadata:      &ateapi.ResourceMetadata{Atespace: "u-jane", Name: "workspace", Uid: "uid-1", Version: 7},
-			ActorTemplate: &ateapi.ObjectRef{Atespace: "u-jane", Name: template},
+			Metadata:      &ateapi.ResourceMetadata{Atespace: "acme-u-jane", Name: "workspace", Uid: "uid-1", Version: 7},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "acme-u-jane", Name: template},
 			Status:        &ateapi.ActorStatus{State: state}}}
-		p := &ateProvisioner{templateDir: "../../k8s/workspaces", egressFile: "../../k8s/workspaces/egress-policy.yaml", pollEvery: time.Millisecond,
+		p := &ateProvisioner{templateDir: testTemplates, egressFile: testTemplates + "/egress-policy.yaml", pollEvery: time.Millisecond,
 			control: func() (ateapi.ControlClient, func(), error) { return fc, func() {}, nil }}
 		var steps []string
-		err := p.Upgrade(context.Background(), actorRef{"u-jane", "workspace"}, "base", egressOptions{}, func(s string) { steps = append(steps, s) })
+		err := p.Upgrade(context.Background(), actorRef{"acme-u-jane", "workspace"}, "base", egressOptions{}, func(s string) { steps = append(steps, s) })
 		return fc, steps, err
 	}
 
@@ -492,7 +484,7 @@ func TestUpgradeRepointsActor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"egress", "suspend:DURABILITY_MODE_SYNCHRONOUS", "template:u-jane/" + pinned, "repoint:u-jane/" + pinned}
+	want := []string{"egress", "suspend:DURABILITY_MODE_SYNCHRONOUS", "template:acme-u-jane/" + pinned, "repoint:acme-u-jane/" + pinned}
 	if !slices.Equal(fc.calls, want) {
 		t.Fatalf("calls %v, want %v", fc.calls, want)
 	}
@@ -513,22 +505,5 @@ func TestUpgradeRepointsActor(t *testing.T) {
 		return strings.HasPrefix(c, "repoint")
 	}) {
 		t.Errorf("resuming: %v %v", err, fc.calls)
-	}
-}
-
-// BeginUpdate only takes a ready workspace (or a stale update) and names the right item.
-func TestRegistryBeginUpdate(t *testing.T) {
-	f := &fakeRegDDB{}
-	d := &ddbRegistry{ddb: f, users: "users", now: func() time.Time { return time.Unix(1000, 0) }}
-	ok, err := d.BeginUpdate(context.Background(), "jane", "kc-eng", "Preparing the update", time.Unix(100, 0))
-	if err != nil || ok { // the fake fails every condition
-		t.Fatalf("BeginUpdate: %v %v", ok, err)
-	}
-	in := f.updateIn
-	if str(in.Key, "pk") != "WS#jane#kc-eng" || *in.ConditionExpression != "attribute_exists(email) AND (ws_status = :ready OR (ws_status = :updating AND ws_updated < :stale))" {
-		t.Errorf("key %v condition %s", in.Key, *in.ConditionExpression)
-	}
-	if _, _ = d.BeginUpdate(context.Background(), "jane", "", "x", time.Unix(100, 0)); str(f.updateIn.Key, "pk") != "USER#jane" {
-		t.Errorf("main key %v", f.updateIn.Key)
 	}
 }

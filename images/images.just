@@ -41,6 +41,19 @@ images-base-test *args:
 # Bump agents + quark to latest (new IMAGE_VERSION), then build and smoke-test the base image under the new tag.
 images-update: images-bump images-base-test
 
-# Push the tested tags to ECR (skipped if present) and pin their digests + new template names in the persona templates.
-images-base-push: _aws-login
-    scripts/image-push.py --profile {{AWS_PROFILE}} --region {{AWS_REGION}}
+# Push the tested images to your own registry and print the Helm values that use them. Others pull ours from ghcr.io.
+images-push registry:
+    scripts/image-push.py workspaces {{quote(registry)}}
+
+# Build the services from this checkout, push them to your own registry and print the Helm values that use them.
+services-push registry platform="linux/amd64":
+    scripts/image-push.py services {{quote(registry)}} --platform {{platform}}
+
+# Log docker in to this account's ECR (needs enable_ecr). A configured credHelper can't store a login and doesn't need one.
+ecr-login: _aws-login
+    #!/usr/bin/env bash
+    set -euo pipefail
+    registry=$(terraform -chdir={{tf_dir}} output -raw ecr_registry)
+    jq -e --arg r "$registry" '.credHelpers[$r]' "${DOCKER_CONFIG:-$HOME/.docker}/config.json" >/dev/null 2>&1 \
+        || aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+    echo "$registry"

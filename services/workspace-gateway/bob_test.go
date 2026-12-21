@@ -8,10 +8,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
 )
 
 func TestFirstVisitNotice(t *testing.T) {
@@ -135,50 +131,6 @@ func TestBobKeyForm(t *testing.T) {
 	for i, want := range []string{"saved", "removed", "failed"} {
 		if e := reg.logs[i]; e.Action != "bob-key" || e.Result != want || strings.Contains(e.Detail, key) {
 			t.Errorf("log %d = %+v", i, e)
-		}
-	}
-}
-
-type recKMS struct{ in *kms.EncryptInput }
-
-func (k *recKMS) Encrypt(_ context.Context, in *kms.EncryptInput, _ ...func(*kms.Options)) (*kms.EncryptOutput, error) {
-	k.in = in
-	return &kms.EncryptOutput{CiphertextBlob: []byte("ct")}, nil
-}
-
-type recDDB struct{ in *dynamodb.UpdateItemInput }
-
-func (d *recDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
-	d.in = in
-	return &dynamodb.UpdateItemOutput{}, nil
-}
-
-// Each kind of key is sealed with its own purpose and lands in its own attributes.
-func TestAWSAPIKeysSeal(t *testing.T) {
-	for _, tc := range []struct {
-		kind                  apiKeyKind
-		purpose, set, removed string
-	}{
-		{bobAPIKey, "bob-api-key", "SET bob_ct = :ct, bob_updated = :now", "SET bob_updated = :now REMOVE bob_ct"},
-		{kiroAPIKey, "kiro-api-key", "SET kiro_ct = :ct, kiro_updated = :now", "SET kiro_updated = :now REMOVE kiro_ct"},
-		{openrouterAPIKey, "openrouter-api-key", "SET openrouter_ct = :ct, openrouter_updated = :now", "SET openrouter_updated = :now REMOVE openrouter_ct"},
-		{anthropicAPIKey, "anthropic-api-key", "SET anthropic_ct = :ct, anthropic_updated = :now", "SET anthropic_updated = :now REMOVE anthropic_ct"},
-		{openaiAPIKey, "openai-api-key", "SET openai_ct = :ct, openai_updated = :now", "SET openai_updated = :now REMOVE openai_ct"},
-	} {
-		k, d := &recKMS{}, &recDDB{}
-		st := &awsAPIKeys{kind: tc.kind, ddb: d, kms: k, table: "users", keyID: "alias/k"}
-		if err := st.SaveKey(context.Background(), "jane-doe", "secret-key-123456"); err != nil {
-			t.Fatal(err)
-		}
-		if c := k.in.EncryptionContext; c["purpose"] != tc.purpose || c["user"] != "jane-doe" || string(k.in.Plaintext) != "secret-key-123456" {
-			t.Fatalf("encrypt %+v", k.in)
-		}
-		ct, _ := d.in.ExpressionAttributeValues[":ct"].(*types.AttributeValueMemberB)
-		if ct == nil || string(ct.Value) != "ct" || *d.in.ConditionExpression != "attribute_exists(email)" || *d.in.UpdateExpression != tc.set {
-			t.Fatalf("update %+v", d.in)
-		}
-		if err := st.DeleteKey(context.Background(), "jane-doe"); err != nil || *d.in.UpdateExpression != tc.removed {
-			t.Fatalf("delete %v %q", err, *d.in.UpdateExpression)
 		}
 	}
 }

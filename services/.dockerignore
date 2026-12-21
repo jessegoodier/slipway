@@ -1,0 +1,9 @@
+# Build context of every service's Containerfile.
+**/*_test.go
+**/dbtest
+**/README.md
+**/Containerfile
+# go build outputs
+bedrock-finops-proxy/bedrock-finops-proxy
+github-credential-provider/github-credential-provider
+workspace-gateway/workspace-gateway

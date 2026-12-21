@@ -61,7 +61,7 @@ func (f *fakeWaker) counts() (states, resumes int) {
 	return f.states, f.resumes
 }
 
-var testRef = actorRef{atespace: "u-jesse", name: "workspace"}
+var testRef = actorRef{atespace: "acme-u-jesse", name: "workspace"}
 
 func wakingGateway(w actorWaker) *gateway {
 	g := newGateway("X-Forwarded-Email", newMemRegistry(nil), &fakeProv{}, 8080, nil)

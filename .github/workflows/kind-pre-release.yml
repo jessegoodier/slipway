@@ -1,6 +1,8 @@
 name: Kind pre-release check
 
-# Dispatch on the release candidate before publishing. This does not run on PRs or ordinary pushes.
+# Dispatch on the release candidate before publishing. This does not run on PRs or ordinary pushes. Two clusters, one after the
+# other: two teams on kind.py's (scripts/two_team_test.py, scripts/netpol-probe.py), then the on-prem path with a real OIDC
+# issuer and S3 storage (scripts/onprem_test.py).
 on: workflow_dispatch
 
 permissions:
@@ -13,7 +15,7 @@ jobs:
     concurrency:
       group: kind-pre-release
       cancel-in-progress: false
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,8 +30,8 @@ jobs:
         run: |
           cpu=$(nproc)
           memory=$(awk '/^MemTotal:/ {print int($2 / 1024 / 1024)}' /proc/meminfo)
-          if [[ "$cpu" -lt 4 || "$memory" -lt 14 ]]; then
-            echo "::error::Kind needs a runner with at least 4 CPUs and 14 GiB RAM; got $cpu CPUs and $memory GiB."
+          if [[ "$cpu" -lt 8 || "$memory" -lt 14 ]]; then
+            echo "::error::Kind needs a runner with at least 8 CPUs and 14 GiB RAM; got $cpu CPUs and $memory GiB."
             exit 1
           fi
           command -v kubectl
@@ -41,74 +43,53 @@ jobs:
           fi
           df -h / "$(docker info --format '{{.DockerRootDir}}')"
 
-      - name: Start kind from this checkout
+      - name: Install helm
+        run: .github/scripts/install-helm.sh
+
+      - name: Start two teams from this checkout
         id: start
-        env:
-          QUARK8S_IMAGES: ""
+        env: &env
+          QUARK8S_TEAMS: acme,globex
+          QUARK8S_SSH: vpn
+          QUARK8S_SSH_HOST: 127.0.0.1
           XDG_CONFIG_HOME: ${{ runner.temp }}/quark8s-config
           KUBECONFIG: ${{ runner.temp }}/quark8s-kubeconfig
-        run: scripts/kind.py --cpu 4 --memory 12 up --email release-smoke@example.org --groups quark8s_users
+        run: scripts/kind.py --cpu 8 --memory 12 up --email jane@example.org --groups quark8s_users,quark8s_admins
 
-      - name: Create a default workspace and reach Quark
-        env:
-          KUBECONFIG: ${{ runner.temp }}/quark8s-kubeconfig
-        run: |
-          kubectl --context kind-quark8s -n oauth2-proxy port-forward svc/dev-sso 8080:8080 &
-          forward=$!
-          trap 'kill "$forward" 2>/dev/null || true' EXIT
-          origin=http://localhost:8080
-          settings="$origin/quark8s/settings"
-          tmp=$(mktemp -d)
-          curl -fsS --max-time 15 --retry 20 --retry-connrefused --retry-delay 2 "$settings" -o "$tmp/notice"
-          grep -Fq 'I understand, continue' "$tmp/notice"
-          curl -fsS --max-time 15 -c "$tmp/cookies" -H "Origin: $origin" -d '' "$origin/quark8s/notice" -o /dev/null
-          curl -fsS --max-time 15 -b "$tmp/cookies" -H "Origin: $origin" -d 'orchestrator=quark' "$origin/quark8s/create" -o /dev/null
-          for _ in $(seq 60); do
-            curl -fsS --max-time 15 -b "$tmp/cookies" "$settings" -o "$tmp/settings"
-            if grep -Fq 'Creating your workspace failed' "$tmp/settings"; then
-              echo "::error::The gateway could not create the default workspace."
-              exit 1
-            fi
-            if grep -Fq 'class="pill ready">Ready' "$tmp/settings"; then
-              break
-            fi
-            sleep 5
-          done
-          grep -Fq 'class="pill ready">Ready' "$tmp/settings"
-          curl -fsS --max-time 90 -b "$tmp/cookies" -H "Origin: $origin" -d '' "$origin/quark8s/pair" -D "$tmp/headers" -o /dev/null
-          grep -Eqi '^location: /\s*$' "$tmp/headers"
-          curl -fsS --max-time 15 -b "$tmp/cookies" "$origin/" -o "$tmp/quark"
-          grep -Fq 'name="quark-hosted"' "$tmp/quark"
+      - name: Test the two teams
+        env: *env
+        run: scripts/two_team_test.py
 
-          # Negative security checks (this user only has quark8s_users, not quark8s_admins).
-          for admin_path in /quark8s/admin /quark8s/settings/advanced; do
-            code=$(curl -sS --max-time 15 -b "$tmp/cookies" -o /dev/null -w '%{http_code}' "$origin$admin_path")
-            if [ "$code" != "403" ]; then
-              echo "::error::Non-admin GET $admin_path returned HTTP $code, expected 403"
-              exit 1
-            fi
-          done
-          code=$(curl -sS --max-time 15 -b "$tmp/cookies" -H "Origin: https://evil.example" -d 'orchestrator=quark' -o /dev/null -w '%{http_code}' "$origin/quark8s/create")
-          if [ "$code" != "403" ]; then
-            echo "::error::Cross-origin POST /quark8s/create returned HTTP $code, expected 403"
-            exit 1
-          fi
-          pss=$(kubectl --context kind-quark8s get ns agent-system -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')
-          if [ "$pss" != "restricted" ]; then
-            echo "::error::agent-system pod-security enforce label is '$pss', expected 'restricted'"
-            exit 1
-          fi
+      - name: Probe the network policies
+        env: *env
+        run: scripts/netpol-probe.py --context kind-quark8s
 
       - name: Show cluster status on failure
         if: failure()
-        env:
-          KUBECONFIG: ${{ runner.temp }}/quark8s-kubeconfig
-        run: |
+        env: *env
+        run: &status |
           kubectl --context kind-quark8s get pods -A -o wide
-          kubectl --context kind-quark8s -n agent-system logs deploy/workspace-gateway --tail=100
+          for ns in $(kubectl --context kind-quark8s get namespaces -l slipway.dev/team -o name); do
+            kubectl --context kind-quark8s -n "${ns#namespace/}" logs deploy/workspace-gateway --tail=100 || true
+          done
 
-      - name: Delete the test cluster
+      - name: Delete the two-team cluster
         if: always() && (steps.start.outcome == 'success' || steps.start.outcome == 'failure')
-        env:
-          KUBECONFIG: ${{ runner.temp }}/quark8s-kubeconfig
+        env: *env
+        run: scripts/kind.py down
+
+      - name: Test the on-prem path
+        id: onprem
+        env: *env
+        run: scripts/onprem_test.py
+
+      - name: Show on-prem cluster status on failure
+        if: failure() && steps.onprem.outcome == 'failure'
+        env: *env
+        run: *status
+
+      # The registry too: the runner is shared, and its name and port are fixed.
+      - name: Delete what is left
+        if: always() && (steps.start.outcome == 'success' || steps.start.outcome == 'failure')
+        env: *env
         run: scripts/kind.py down --all

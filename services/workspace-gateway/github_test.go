@@ -1,19 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
 )
 
 func TestStateBoundToEmailAndExpiry(t *testing.T) {
@@ -270,58 +264,6 @@ func TestSettingsGitHubSection(t *testing.T) {
 	g.github = nil
 	if b := page(); strings.Contains(b, connect) || strings.Contains(b, "/installations/new") || !strings.Contains(b, "set up on this quark8s") {
 		t.Fatalf("GitHub off: %s", b)
-	}
-}
-
-type fakeKMS struct{ ctx map[string]string }
-
-// Encrypt "encrypts" by prefixing; Decrypt checks the context, which is what the test is about.
-func (f *fakeKMS) Encrypt(_ context.Context, in *kms.EncryptInput, _ ...func(*kms.Options)) (*kms.EncryptOutput, error) {
-	f.ctx = in.EncryptionContext
-	return &kms.EncryptOutput{CiphertextBlob: append([]byte("ct:"), in.Plaintext...)}, nil
-}
-
-type fakeDDB struct{ in *dynamodb.UpdateItemInput }
-
-func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
-	f.in = in
-	return &dynamodb.UpdateItemOutput{}, nil
-}
-
-// The item written here is what github-credential-provider (store.go) decodes: same key, attributes, KMS context
-// and plaintext JSON.
-func TestSaveGitHubItemFormat(t *testing.T) {
-	k, d := &fakeKMS{}, &fakeDDB{}
-	st := &awsTokenStore{ddb: d, kms: k, table: "eks-quark8s-1-users", keyID: "alias/x"}
-	exp := time.Unix(1_900_000_000, 0)
-	if err := st.SaveGitHub(context.Background(), "alice", ghUser{"octo", 42}, tokenSet{"ghu_a", "ghr_b", exp, exp.Add(time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	if k.ctx["purpose"] != "github-user-token" || k.ctx["user"] != "alice" || len(k.ctx) != 2 {
-		t.Fatalf("encryption context %v", k.ctx)
-	}
-	if pk := d.in.Key["pk"].(*types.AttributeValueMemberS).Value; pk != "USER#alice" {
-		t.Fatalf("pk %s", pk)
-	}
-	ct := d.in.ExpressionAttributeValues[":ct"].(*types.AttributeValueMemberB).Value
-	var p map[string]string
-	if err := json.Unmarshal(bytes.TrimPrefix(ct, []byte("ct:")), &p); err != nil || p["access_token"] != "ghu_a" || p["refresh_token"] != "ghr_b" {
-		t.Fatalf("sealed plaintext %v %v", p, err)
-	}
-	for _, v := range d.in.ExpressionAttributeValues {
-		if s, ok := v.(*types.AttributeValueMemberS); ok && strings.HasPrefix(s.Value, "gh") && s.Value != "octo" {
-			t.Fatalf("token stored in clear: %s", s.Value)
-		}
-	}
-	if !strings.Contains(*d.in.UpdateExpression, "github_ver = if_not_exists(github_ver, :zero) + :one") ||
-		!strings.Contains(*d.in.UpdateExpression, "REMOVE github_lease_until") {
-		t.Fatalf("update %s", *d.in.UpdateExpression)
-	}
-	if d.in.ExpressionAttributeValues[":id"].(*types.AttributeValueMemberN).Value != "42" {
-		t.Fatal("github id")
-	}
-	if d.in.ExpressionAttributeValues[":ae"].(*types.AttributeValueMemberN).Value != "1900000000" {
-		t.Fatal("access expiry")
 	}
 }
 

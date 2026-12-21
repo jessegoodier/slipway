@@ -1,0 +1,151 @@
+{{- $v := .Values }}
+{{- if $v.oauth2Proxy.enabled }}
+# Single sign-on in front of workspace-gateway.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oauth2-proxy
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "oauth2-proxy") | nindent 4 }}
+data:
+  oauth2-proxy.cfg: |
+    http_address = "0.0.0.0:4180"
+    provider = "oidc"
+    oidc_issuer_url = {{ $v.oidc.issuerUrl | toJson }}
+    redirect_url = {{ printf "https://%s/oauth2/callback" $v.hostname | toJson }}
+    scope = {{ $v.oidc.scope | toJson }}
+    skip_provider_button = true
+    approval_prompt = "auto" # don't ask for consent again at each sign-in, as Dex would
+    email_domains = {{ $v.oidc.emailDomains | toJson }}
+    oidc_groups_claim = {{ $v.oidc.groupsClaim | toJson }}
+    allowed_groups = {{ $v.oidc.allowedGroups | toJson }}
+    # A session older than cookie_refresh gets a new ID token from the issuer before its next request goes on, so the token
+    # the gateway checks never expires, and someone disabled at the issuer is out within 30 minutes.
+    cookie_refresh = "30m"
+    cookie_expire = "13h"
+    cookie_secure = true
+    cookie_samesite = "lax"
+    reverse_proxy = true
+    # X-Forwarded-Email and -Groups, replacing any the browser sent, and the ID token as proof (idtoken.go).
+    pass_user_headers = true
+    pass_authorization_header = true
+    exclude_logging_paths = ["/ping", "/ready"]
+    upstreams = ["http://workspace-gateway.{{ .Release.Namespace }}.svc.cluster.local:8080"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oauth2-proxy
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "oauth2-proxy") | nindent 4 }}
+spec:
+  selector:
+    app: oauth2-proxy
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oauth2-proxy
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "oauth2-proxy") | nindent 4 }}
+spec:
+  replicas: {{ $v.oauth2Proxy.replicas }}
+  selector:
+    matchLabels:
+      app: oauth2-proxy
+  template:
+    metadata:
+      labels:
+        {{- include "slipway.labels" (dict "root" . "name" "oauth2-proxy") | nindent 8 }}
+      annotations:
+        checksum/config: {{ toJson $v.oidc | cat $v.hostname .Chart.Version | sha256sum }}
+    spec:
+      {{- include "slipway.pod" (dict "root" . "name" "oauth2-proxy") | nindent 6 }}
+      securityContext:
+        {{- include "slipway.podSecurity" . | nindent 8 }}
+      containers:
+        - name: oauth2-proxy
+          image: {{ include "slipway.image" (dict "root" . "name" "oauth2-proxy") }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          args: [--config=/etc/oauth2-proxy/oauth2-proxy.cfg]
+          ports:
+            - { name: http, containerPort: 4180 }
+          env:
+            {{- range $name, $key := dict "OAUTH2_PROXY_CLIENT_ID" "client-id" "OAUTH2_PROXY_CLIENT_SECRET" "client-secret" "OAUTH2_PROXY_COOKIE_SECRET" "cookie-secret" }}
+            - name: {{ $name }}
+              valueFrom: { secretKeyRef: { name: {{ $v.oidc.existingSecret }}, key: {{ $key }} } }
+            {{- end }}
+            {{- if $v.oidc.caConfigMap }}
+            - { name: SSL_CERT_DIR, value: /var/run/oidc-ca }
+            {{- end }}
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+          livenessProbe:
+            httpGet: { path: /ping, port: http }
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            {{- include "slipway.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/oauth2-proxy, readOnly: true }
+            {{- if $v.oidc.caConfigMap }}
+            - { name: oidc-ca, mountPath: /var/run/oidc-ca, readOnly: true }
+            {{- end }}
+      volumes:
+        - name: config
+          configMap: { name: oauth2-proxy }
+        {{- if $v.oidc.caConfigMap }}
+        - name: oidc-ca
+          configMap: { name: {{ $v.oidc.caConfigMap }} }
+        {{- end }}
+{{- if eq $v.route.type "gateway" }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: slipway
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "oauth2-proxy") | nindent 4 }}
+spec:
+  parentRefs:
+    - {{- toYaml $v.route.gateway | nindent 6 }}
+  hostnames: [{{ $v.hostname | quote }}]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: / }
+      backendRefs:
+        - { name: oauth2-proxy, port: 80 }
+      timeouts: { request: 0s } # streamed agent turns
+{{- else if eq $v.route.type "ingress" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: slipway
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "oauth2-proxy") | nindent 4 }}
+  {{- with $v.route.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $v.route.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with $v.route.ingress.tlsSecret }}
+  tls:
+    - { hosts: [{{ $v.hostname | quote }}], secretName: {{ . }} }
+  {{- end }}
+  rules:
+    - host: {{ $v.hostname | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: oauth2-proxy, port: { name: http } } }
+{{- end }}
+{{- end }}

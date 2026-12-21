@@ -32,7 +32,7 @@
           "helm * install *", "helm * upgrade *", "helm * uninstall *", "helm * delete *", "helm * rollback *",
           "terraform apply*", "terraform destroy*", "terraform import*", "terraform state *",
           "terraform * apply*", "terraform * destroy*", "terraform * import*", "terraform * state *",
-          "just wake*", "just ws-rollout*", "just ws-deploy*",
+          "just wake*", "just platform*", "just team-*", "just teams-*",
           "sudo *", "chmod -R*", "chown -R*", "dd *", "mkfs*", "shred *", "truncate *",
           "npm publish*", "docker push*", "docker system prune*"
         ]

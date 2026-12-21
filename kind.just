@@ -14,26 +14,21 @@ kind_memory := ""
 kind_size := (if kind_cpu != "" { "--cpu " + kind_cpu } else { "" }) + (if kind_memory != "" { " --memory " + kind_memory } else { "" })
 
 # Create kind cluster `quark8s`, install Substrate and quark8s. Safe to re-run. Signs you in as .env's QUARK8S_EMAIL
-# unless given. Example: just kind-up jane@example.com quark8s_users
+# unless given. chart: local (this checkout), published (as kind-up-all) or a published version.
+# Example: just kind-up jane@example.com quark8s_users
 [doc("Create or update the local cluster and quark8s on it.")]
-kind-up email="" groups="":
-    scripts/kind.py {{kind_size}} up {{ if email != "" { "--email " + quote(email) } else { "" } }} {{ if groups != "" { "--groups " + quote(groups) } else { "" } }}
+kind-up email="" groups="" chart="local":
+    scripts/kind.py {{kind_size}} up --chart {{quote(chart)}} {{ if email != "" { "--email " + quote(email) } else { "" } }} {{ if groups != "" { "--groups " + quote(groups) } else { "" } }}
     echo "kind may be slow to start and load items, please be patient"
 
-# kind-up plus the optional add-ons: Prometheus and Grafana usage dashboards for /quark8s/admin/resources and
-# `just kind-grafana` (kind-monitoring, needs helm), then starts `kind-open` in the foreground until Ctrl-C (skipped
-# if something is already listening on QUARK8S_PORT). GitHub App setup is available at /quark8s/admin/github (or via
-# QUARK8S_GITHUB_APP_* in .env). Safe to re-run. Example: just kind-up-all jane@example.com
-[doc("kind-up plus Prometheus/Grafana usage dashboards, then serve quark8s (kind-open) until Ctrl-C.")]
-kind-up-all email="" groups="": (kind-up email groups) kind-monitoring
-    #!/usr/bin/env bash
-    set -euo pipefail
-    port="${QUARK8S_PORT:-8080}"
-    if (echo >/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
-        echo "port $port is already listening (existing kind-open?); skipping kind-open"
-    else
-        exec just kind-open
-    fi
+# kind-up with the published chart and service images (the newest publish.yml build of this branch, else the release; for this
+# checkout's: just kind-up-all "" "" local), plus the optional add-ons: Prometheus and Grafana usage dashboards for /quark8s/admin/resources and
+# `just kind-grafana` (kind-monitoring, needs helm), then starts `kind-open` in the foreground until Ctrl-C. Whatever
+# else is using QUARK8S_PORT is stopped first; a systemd user service is started again afterwards. GitHub App setup is at
+# /quark8s/admin/github (or via QUARK8S_GITHUB_APP_* in .env). Safe to re-run. Example: just kind-up-all jane@example.com
+[doc("kind-up with the published chart, plus Prometheus/Grafana usage dashboards, then serve quark8s (kind-open) until Ctrl-C.")]
+kind-up-all email="" groups="" chart="published": (kind-up email groups chart) kind-monitoring
+    scripts/kind.py open --take-port
 
 # Substrate only (no quark8s, no AWS).
 kind-up-substrate:
@@ -42,26 +37,26 @@ kind-up-substrate:
 # Serve quark8s at http://localhost:<QUARK8S_PORT, or 8080> (local proxy to dev-sso) until Ctrl-C. QUARK8S_LISTEN=all (.env)
 # listens on every address.
 [doc("Serve quark8s with a startup screen across cluster restarts, until Ctrl-C.")]
-kind-open:
-    scripts/kind.py open
+kind-open team="":
+    scripts/kind.py open {{ if team != "" { "--team " + quote(team) } else { "" } }}
 
 # Serve SSH to workspaces on port 2222 until Ctrl-C, on the address QUARK8S_SSH (.env) calls for: public is every address,
 # vpn is QUARK8S_SSH_HOST's, tailscale is this machine's tailnet one. Set it, then run kind-up, first.
 [doc("Serve SSH to workspaces on port 2222, until Ctrl-C.")]
-kind-ssh:
-    scripts/kind.py ssh
+kind-ssh team="":
+    scripts/kind.py ssh {{ if team != "" { "--team " + quote(team) } else { "" } }}
 
 # Sign every browser in as someone else. Groups are comma-separated; none is a plain user. Until the next kind-up.
 # Example: just kind-as jane@example.com quark8s_users
 [doc("Sign every browser in as someone else, until the next kind-up.")]
-kind-as email groups="":
-    scripts/kind.py as {{ quote(email) }} {{ quote(groups) }}
+kind-as email groups="" team="":
+    scripts/kind.py as {{ quote(email) }} {{ quote(groups) }} {{ if team != "" { "--team " + quote(team) } else { "" } }}
 
 # After an image change and `just kind-up`: move existing workspaces to the new image. Their files are kept; anything
 # running in them stops.
 [doc("Move existing workspaces to the current image (files kept, running processes stop).")]
-kind-migrate:
-    scripts/kind.py migrate
+kind-migrate team="":
+    scripts/kind.py migrate {{ if team != "" { "--team " + quote(team) } else { "" } }}
 
 # Counter actor through the router: increment, sync suspend to rustfs, resume, check its memory survived.
 kind-demo:
@@ -75,7 +70,8 @@ kind-monitoring:
     helm upgrade --install kube-prometheus-stack kube-prometheus-stack --repo https://prometheus-community.github.io/helm-charts \
         --kube-context kind-quark8s --version {{kps_chart_version}} -n monitoring --create-namespace \
         -f k8s/platform/monitoring/values.yaml -f k8s/kind/monitoring/values.yaml --wait --timeout 10m
-    kubectl --context kind-quark8s apply -f k8s/platform/monitoring/podmonitors.yaml -f k8s/kind/monitoring/networkpolicy.yaml
+    kubectl --context kind-quark8s apply -f k8s/platform/monitoring/podmonitors.yaml
+    scripts/kind.py policies
 
 # Forward Grafana usage dashboards on kind to localhost:3000 and print the admin password. Ctrl-C stops it.
 [doc("Forward Grafana usage dashboards on kind to localhost:3000.")]

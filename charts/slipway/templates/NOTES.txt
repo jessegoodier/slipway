@@ -1,0 +1,4 @@
+Team {{ .Values.team }}{{ with .Values.hostname }}: https://{{ . }}{{ end }}
+
+kubectl -n {{ .Release.Namespace }} rollout status deployment/workspace-gateway
+Update existing workspaces to this release's images: just team-migrate {{ .Values.team }}

@@ -1,11 +1,12 @@
 # bedrock-finops-proxy
 
-Claude Code (Bedrock mode) in each user's Substrate actor calls Bedrock through this service.
-Infra: `infra/terraform/envs/eks-quark8s-1/finops.tf`. Manifests: `k8s/platform/bedrock-finops-proxy/`. Recipes: `finops.just`.
+Claude Code (Bedrock mode) in each user's Substrate actor calls Bedrock through this service. It is the only part of quark8s that
+uses AWS, and an add-on: one per team, from [charts/slipway-bedrock](../../charts/slipway-bedrock/values.yaml)
+([setup](../../docs/install.md#bedrock)). Its AWS side: `infra/terraform/envs/eks-quark8s-1/finops.tf`.
 
 ```
 actor (Claude Code) --Authorization: placeholder--> atenet-egress (http rule: replace with actor JWT)
-  --> bedrock-proxy.agent-system:8080 (verify JWT, quota, SigV4 as per-user invoker session) --> bedrock-runtime us-east-1
+  --> bedrock-proxy.slipway-<team>:8080 (verify JWT, quota, SigV4 as per-user invoker session) --> bedrock-runtime us-east-1
 ```
 
 ## Auth
@@ -17,14 +18,14 @@ The egress gateway mints an actor JWT natively via `EgressPolicy` `replaceHeader
   ES256 by default. Lifetime 300 to 3600 s; the gateway reuses a token until a third of its life is left.
 * Keys: `https://idp.ate-system.svc/openid/v1/jwks` (Service `ate-system/idp:443`). Its cert is from the
   `servicedns.podcert.ate.dev/identity` signer; the Deployment projects that ClusterTrustBundle.
-* The proxy accepts only `aud` ∋ `bedrock-proxy`, `sub` = `actor/u-<id>/<name>` that matches `actor.ate.dev`
-  (this rejects `worker-for-actor/...` tokens), ES256/RS256. User id = atespace minus `u-`. Headers are never echoed back.
+* The proxy accepts only `aud` ∋ `bedrock-proxy`, `sub` = `actor/<team>-u-<id>/<name>` of its own team that matches `actor.ate.dev`
+  (this rejects `worker-for-actor/...` tokens), ES256/RS256. User id = atespace minus `<team>-u-`. Headers are never echoed back.
 
-The rule `workspace-gateway` must add to each actor's `EgressPolicy`:
+The rule `workspace-gateway` adds to a granted actor's `EgressPolicy` (`charts/slipway/files/workspaces/egress-rules-bedrock.yaml`):
 
 ```yaml
 - http:
-    hostnames: ["bedrock-proxy.agent-system.svc.cluster.local"]
+    hostnames: ["bedrock-proxy.slipway-<team>.svc.cluster.local"]
     ports: {numbers: [8080]}
     effects:
       replaceHeaders:
@@ -34,7 +35,7 @@ The rule `workspace-gateway` must add to each actor's `EgressPolicy`:
 ```
 
 Claude Code env (ActorTemplate/supervisor): `CLAUDE_CODE_USE_BEDROCK=1`, `AWS_REGION=us-east-1`,
-`ANTHROPIC_BEDROCK_BASE_URL=http://bedrock-proxy.agent-system.svc.cluster.local:8080`,
+`ANTHROPIC_BEDROCK_BASE_URL=http://bedrock-proxy.slipway-<team>.svc.cluster.local:8080`,
 `AWS_BEARER_TOKEN_BEDROCK=placeholder` (makes Claude Code send `Authorization: Bearer placeholder`),
 `ANTHROPIC_MODEL=us.anthropic.claude-sonnet-5-5`, plus `ANTHROPIC_DEFAULT_{SONNET,OPUS,HAIKU}_MODEL` so aliases and
 background calls stay on the allowlist.
@@ -64,7 +65,7 @@ are forwarded upstream; `X-Amzn-Bedrock-*` (guardrails, tier) are dropped.
 
 ## Quota, metering, data
 
-* Pre-flight: `spend(quota:daily:{user}:{UTC date}) >= limit` returns **403**, `X-Amzn-Errortype: DailyQuotaExceeded`,
+* Pre-flight: the user's spend today (UTC) `>= limit` returns **403**, `X-Amzn-Errortype: DailyQuotaExceeded`,
   body `{"message":"DailyQuotaExceeded: ... Do not retry."}`. Never 429. Limit = `users.daily_limit_usd`, else `DEFAULT_DAILY_LIMIT_USD` (10).
   Overshoot by in-flight turns is accepted.
 * Streams: every chunk is decoded. `amazon-bedrock-invocationMetrics` (in the final chunk) gives the token counts;
@@ -75,20 +76,20 @@ are forwarded upstream; `X-Amzn-Bedrock-*` (guardrails, tier) are dropped.
   cost and `partial`.
 * Pricing (`meter.go`, `pricingVersion`) uses Global CRIS = first-party rates, Geo (`us.`) +10%, cache write 1.25x/2x,
   and cache read 0.05x. Verify rates against the current AWS Bedrock pricing page.
-* DynamoDB: `eks-quark8s-1-realtime` (`quota:daily:*` with 48h TTL, `actor:activity:{atespace}/{actor}`
-  with `in_flight`, `last_ts`, 24h TTL), `eks-quark8s-1-ledger` (`USER#id` / `TS#iso#reqid`, 90d TTL), `eks-quark8s-1-users`
-  (`USER#id`: `daily_limit_usd` N, `prompt_log_opt_out` BOOL). A crashed pod leaks `in_flight` +1, so the idle
-  controller must treat `in_flight > 0` with an old `last_ts` as stale.
-* Prompt logs: `s3://eks-quark8s-1-prompt-logs-<acct>/prompts/date=YYYY-MM-DD/user=<id>/<hhmmss>-<reqid>.json`
-  (request body + response body or decoded stream events, capped at 16 MiB), SSE-KMS, 90-day expiry. On unless
+* Database: the team's PostgreSQL, as login `bedrock` ([schema](../shared/db/migrations/0001_init.sql)): `bedrock_spend` per user
+  and day, `bedrock_activity` per actor (`in_flight`, `last_at`), `bedrock_ledger` per call, and reads `daily_limit_usd` and
+  `prompt_log_opt_out` from `users`. A crashed pod leaks `in_flight` +1, so the idle controller treats `in_flight > 0` with an
+  old `last_at` as stale.
+* Prompt logs, when `promptLogBucket` is set: `s3://<bucket>/prompts/date=YYYY-MM-DD/user=<id>/<hhmmss>-<reqid>.json`
+  (request body + response body or decoded stream events, capped at 16 MiB), encrypted and expired by the bucket's own settings (Terraform: SSE-KMS, 90 days). On unless
   `prompt_log_opt_out`. Account-wide Bedrock invocation logging stays off.
 
 ## Billing attribution (CUR 2.0)
 
 Each call is signed as a session of `eks-quark8s-1-bedrock-invoker` (`BEDROCK_INVOKER_ROLE_ARN`), assumed from the
-proxy's Pod Identity role once per user per hour with session name `<id>` and session tag `user-id=<id>`. The trust
+proxy's own AWS identity (an access key, web identity or EKS Pod Identity) once per user per hour with session name `<id>` and session tag `user-id=<id>`. The trust
 policy rejects an AssumeRole without the tag. Only the user id reaches AWS billing; map it to an email through the users
-table (`USER#<id>`.`email`). The AWS-side setup is manual (payer account, Billing console):
+table (`users.email`). The AWS-side setup is manual (payer account, Billing console):
 
 1. CUR 2.0 data export: tick **Include caller identity (IAM principal) allocation data**. Rows then carry
    `line_item_iam_principal` = `arn:aws:sts::<acct>:assumed-role/eks-quark8s-1-bedrock-invoker/<id>`.
@@ -99,4 +100,4 @@ Expect attribution only from when both are on (backfill unverified).
 
 ## Run
 
-`just finops-test` · `just finops-build` · `just finops-deploy` (needs `finops.tf` applied).
+`just services-test` runs the tests, and `just team-deploy <team>` installs the add-on when `teams/<team>-bedrock.yaml` exists.

@@ -1,6 +1,6 @@
 package main
 
-// Per-user OpenAI API key (POST /quark8s/openai). It is stored KMS-encrypted as openai_ct on USER#<id> (apikeys.go)
+// Per-user OpenAI API key (POST /quark8s/openai). It is stored sealed (apikeys.go)
 // and never enters the workspace. Saving it adds egress-rules-openai.yaml to the egress policy of every workspace
 // the user has (egressPolicy, provision.go): atenet-egress then replaces the `Authorization: Bearer ...` header on
 // api.openai.com with the real key from github-credential-provider (ate-secret://.../openai/api-key). Removing it

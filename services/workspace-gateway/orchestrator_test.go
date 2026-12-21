@@ -7,9 +7,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 func workspacePost(g http.Handler, path, email, groups string, form url.Values) *httptest.ResponseRecorder {
@@ -62,7 +59,7 @@ func TestSetupChoice(t *testing.T) {
 func TestSwitchOrchestrator(t *testing.T) {
 	const jane = "jane@example.org"
 	g, reg, up := dashboardFixture(t)
-	form := url.Values{"orchestrator": {"t3"}, "confirm": {"1"}, "to": {"workspace-engineering-v5"}, "name": {"kc-eng"}}
+	form := url.Values{"orchestrator": {"t3"}, "confirm": {"1"}, "to": {"workspace-engineering-v40400001"}, "name": {"kc-eng"}}
 	if w := workspacePost(g, orchestratorPath, jane, testUsers, form); w.Code == 303 {
 		t.Fatal("unauthorized extra")
 	}
@@ -85,9 +82,9 @@ func TestSwitchOrchestrator(t *testing.T) {
 	if owner.Orchestrator == "t3" {
 		t.Fatal("changed main")
 	}
-	g.liveTemplate = func(_ context.Context, _ actorRef) (string, error) { return "t3-workspace-engineering-v5", nil }
+	g.liveTemplate = func(_ context.Context, _ actorRef) (string, error) { return "t3-workspace-engineering-v40400001", nil }
 	form.Set("orchestrator", "paperclip")
-	form.Set("to", "t3-workspace-engineering-v5")
+	form.Set("to", "t3-workspace-engineering-v40400001")
 	if w := workspacePost(g, orchestratorPath, jane, defaultAdminGroups, form); w.Code != 303 {
 		t.Fatal(w.Body)
 	}
@@ -101,16 +98,16 @@ func TestSwitchOrchestrator(t *testing.T) {
 func TestMainSwitchFailureAndRetry(t *testing.T) {
 	const email = "joe@example.org"
 	g, reg, up := dashboardFixture(t)
-	form := url.Values{"orchestrator": {"t3"}, "to": {"workspace-base-v27"}}
+	form := url.Values{"orchestrator": {"t3"}, "to": {"workspace-base-v40400001"}}
 	if w := workspacePost(g, orchestratorPath, email, testUsers, form); w.Code == http.StatusSeeOther {
 		t.Fatal("missing confirmation")
 	}
 	form.Set("confirm", "1")
-	form.Set("to", "workspace-base-v26")
+	form.Set("to", "workspace-base-v31000001")
 	if w := workspacePost(g, orchestratorPath, email, testUsers, form); w.Code == http.StatusSeeOther {
 		t.Fatal("stale confirmation")
 	}
-	form.Set("to", "workspace-base-v27")
+	form.Set("to", "workspace-base-v40400001")
 	for _, fail := range []bool{true, false} {
 		up.err = nil
 		if fail {
@@ -143,42 +140,10 @@ func TestPaperclipSwitchChoices(t *testing.T) {
 		}
 	}
 	cfg := workspaceConfig{Orchestrator: "paperclip", Bedrock: true}
-	const base = "workspace-engineering-v5"
+	const base = "workspace-engineering-v40400001"
 	name := cfg.prefix() + base
 	if name != "paperclip-br-"+base || sourceTemplate(name) != base {
 		t.Fatal(name)
-	}
-}
-
-func TestSwitchClearsOnlyOldAppDeadline(t *testing.T) {
-	for _, switching := range []bool{false, true} {
-		f := &fakeRegDDB{}
-		d := &ddbRegistry{ddb: f, users: "users", now: time.Now}
-		// This fake always rejects the condition but records the atomic update.
-		_ = d.FinishUpdate(t.Context(), "jane", "test", "paperclip", switching)
-		update := f.updateIn
-		if strings.Contains(*update.UpdateExpression, "REMOVE idle_wake_at") != switching || str(update.ExpressionAttributeValues, ":ui") != "paperclip" {
-			t.Fatal(*update.UpdateExpression)
-		}
-	}
-}
-
-func TestExtraStaleUpdateRecovers(t *testing.T) {
-	now := time.Unix(1_700_000_000, 0)
-	f := &fakeRegDDB{items: map[string]map[string]types.AttributeValue{
-		extraKey("jane", "lab"): {
-			"pk": s(extraKey("jane", "lab")), "ws_atespace": s("u-jane"), "ws_actor": s("lab"),
-			"ws_status": s(statusUpdating), "ws_updated": n(now.Add(-staleUpdate - time.Second).Unix()),
-			"orchestrator": s("paperclip"),
-		},
-	}}
-	d := &ddbRegistry{ddb: f, users: "users", now: func() time.Time { return now }}
-	ws, err := d.Extra(t.Context(), &workspace{User: "jane", Email: "jane@example.org", Ref: actorRef{"u-jane", actorName}}, "lab")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ws.Status != statusReady || ws.Persona != defaultPersona || ws.Orchestrator != "paperclip" {
-		t.Fatalf("stale extra update did not recover: %+v", ws)
 	}
 }
 

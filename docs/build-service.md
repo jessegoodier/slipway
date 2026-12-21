@@ -1,6 +1,9 @@
 # Shared build service: BuildKit and Harbor for workspaces
 
-**Status: proposed, not built.** This is a future goal: container image builds from workspaces, on shared builders that
+**Status: proposed, not built.** It was written for the earlier AWS-only layout: namespace `agent-system`, DynamoDB and KMS are
+now a team's namespace, PostgreSQL and the team's encryption key ([multi-team-helm.md](multi-team-helm.md)).
+
+This is a future goal: container image builds from workspaces, on shared builders that
 are fast because they keep a warm cache and build each architecture on native hardware, pushing to an in-cluster Harbor
 registry. [build-service.html](build-service.html) shows the same design as a diagram.
 
@@ -15,7 +18,7 @@ an unchanged step doesn't run again for anyone in the group. Harbor sits in the 
 pulls and cache imports stay inside the VPC.
 
 **Less memory, better use of nodes.** Workspace memory is reserved, not overcommitted: 19 workspaces of 6 GiB fill each
-r7a.4xlarge worker's 116 GiB (`k8s/workspaces/workerpool.yaml`). Builds are the spikiest memory users there are
+r7a.4xlarge worker's 116 GiB (`workers` in `platform.yaml`). Builds are the spikiest memory users there are
 (compilers, linkers, bundlers, package installs). Making room for them inside every workspace is expensive:
 
 | Workspace memory limit | Workspaces per worker | Workers for 57 workspaces | Extra cost, on demand |
@@ -392,7 +395,7 @@ builder pair and Harbor together, and gives no warm cache or native arm64.
 - `images/`: buildx (standalone or the Docker CLI plugin, no daemon) in `base/mise.toml`;
   `/usr/local/bin/workspace-build-login`; the entrypoint seeds the `quark8s` builder and a placeholder Harbor login.
   `images/README.md`'s "no container runtime" stays true.
-- `k8s/workspaces/egress-policy.yaml`: an `http` rule for `build-gateway.agent-system.svc.cluster.local:8080` with
+- `charts/slipway/files/workspaces/egress-policy.yaml`: an `http` rule for `build-gateway.agent-system.svc.cluster.local:8080` with
   `actorJwt` audience `build-gateway`, and an `https` rule for `harbor.<domain>` replacing `Authorization` with the
   robot credential. The `:8443` connections already match `tlsPassthrough "*"`.
 - `services/github-credential-provider`: the `harbor/robot` URI, mapped from the actor's SPIFFE ID to its user, with a

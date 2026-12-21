@@ -1,6 +1,6 @@
 package main
 
-// Per-user Kiro API key (POST /quark8s/kiro). It is stored KMS-encrypted as kiro_ct on USER#<id> (apikeys.go) and
+// Per-user Kiro API key (POST /quark8s/kiro). It is stored sealed (apikeys.go) and
 // never enters the workspace. Saving it adds egress-rules-kiro-api-key.yaml to the egress policy of every workspace
 // the user has (egressPolicy, provision.go): atenet-egress then replaces the `Authorization: Bearer placeholder`
 // that the workspace's kiro-cli wrapper sends on Kiro's hosts with the real key from github-credential-provider

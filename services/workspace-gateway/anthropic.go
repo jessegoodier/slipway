@@ -1,6 +1,6 @@
 package main
 
-// Per-user Anthropic API key (POST /quark8s/anthropic). It is stored KMS-encrypted as anthropic_ct on USER#<id>
+// Per-user Anthropic API key (POST /quark8s/anthropic). It is stored sealed
 // (apikeys.go) and never enters the workspace. Saving it adds egress-rules-anthropic.yaml to the egress policy of
 // every workspace the user has (egressPolicy, provision.go): atenet-egress then replaces the `x-api-key` header on
 // api.anthropic.com with the real key from github-credential-provider (ate-secret://.../anthropic/api-key). Removing

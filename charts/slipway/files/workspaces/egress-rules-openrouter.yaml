@@ -1,0 +1,20 @@
+# OpenRouter API key rules: added to egress-policy.yaml (same protojson form; only `rules` is used) for a user who
+# saved an OpenRouter API key on /quark8s/settings (services/workspace-gateway/openrouter.go), and only for them.
+# The gateway adds them to every workspace of that user when it creates one and when the key is saved, and removes
+# them when it is removed.
+#
+# Why only then: the egress gateway overwrites the Authorization header on every request to these hosts, whatever its
+# value. A fixed rule would overwrite a user's own key or return 403 when no key is saved. Without these rules,
+# OpenRouter traffic stays on the "*" tls_passthrough rule.
+#
+# With the rules, any app or CLI in the workspace (Paperclip, Pi, Codex, scripts) sends a non-empty placeholder
+# Authorization: Bearer header to OpenRouter and egress replaces it with "Bearer " + the user's key from
+# github-credential-provider. The real key never enters the workspace.
+rules:
+- https:
+    hostnames: [openrouter.ai, eu.openrouter.ai, us.openrouter.ai]
+    effects:
+      replaceHeaders:
+      - header: Authorization
+        prefix: "Bearer "
+        credentialUri: ate-secret://CREDENTIAL_HOST/openrouter/api-key

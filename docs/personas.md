@@ -39,12 +39,10 @@ After switching back to Paperclip, open it once so the gateway can read its sche
 
 ## Amazon Bedrock
 
-On AWS, membership in a configured `BEDROCK_GROUPS` group (currently `quark8s_profile_bedrock_users`)
-at workspace creation enables Claude Code through the metered proxy. The gateway stores this grant per workspace.
-An engineer in both groups gets engineering tools and Bedrock with any orchestrator. Admin rights alone grant no Bedrock.
-Bedrock is off unless you turn it on: kind omits it, minimal EKS requires `bedrock_enabled`, and managed EKS
-(eks-quark8s-1) requires `enable_bedrock = true` with every `bedrock_groups` group also in `oidc_allowed_groups`.
-With it off, the gateway gets no `BEDROCK_GROUPS`, so nobody is granted.
+With the Bedrock add-on ([install.md](install.md#bedrock)), membership in one of the team's `bedrock.groups` at workspace
+creation enables Claude Code through the metered proxy. The gateway stores this grant per workspace. An engineer in both
+groups gets engineering tools and Bedrock with any orchestrator. Admin rights alone grant no Bedrock. Bedrock is off unless
+you turn it on (`bedrock.enabled`), and then nobody is granted it but those groups.
 
 Changing group membership affects future claims. Existing grants persist across retries, image updates and
 orchestrator switches. To revoke an existing grant, remove the group and retire the granted workspace.
@@ -74,8 +72,8 @@ anyone's workspace: an admin's persona comes from their other groups, like anyon
 | `quark8s_users`, `quark8s_profile_engineering`, `quark8s_admins` | yes    | `engineering` |
 
 - **Local cluster:** put `quark8s_admins` in `QUARK8S_GROUPS` in `.env`, then run `just kind-up`.
-- **Hosted on AWS:** add them to `quark8s_admins` in your SSO. It takes effect when their sign-in refreshes (up to 12 hours),
-  or sooner if they sign in again.
+- **Hosted:** the groups are the team's `adminGroups`. Add people to one in your SSO. It takes effect when their sign-in refreshes
+  (about 30 minutes), or sooner if they sign in again.
 
 Don't write a persona rule for `quark8s_admins`: that would tie the two together again.
 
@@ -91,59 +89,52 @@ Set them with `just install` (under advanced settings) or edit `.env`, then run 
 
 A local cluster has no real sign-in: everyone who opens it is the one person in `QUARK8S_EMAIL`, in the groups in
 `QUARK8S_GROUPS`. An admin can create a separate `sre` workspace under **Advanced settings → New workspace**.
-On EKS, the first image push creates and registers its digest-pinned template.
 
 To see what someone else would get, `just kind-as jane@example.com quark8s_profile_engineering` signs you in as them until
 the next `just kind-up`.
 
-## Add a persona on a local cluster
+## Hosted
 
-1. Copy a template. Its file name is the persona's name: lowercase letters, digits and `-`.
-   ```sh
-   cp k8s/workspaces/template-base.yaml k8s/workspaces/template-data.yaml
-   ```
-2. Edit the copy. The useful parts are under `containers:`:
-   - `image`: one ending `/workspace/base@sha256:…` or `/workspace/sre@sha256:…` means this repo's image. Any other image
-     must be pinned by digest, and the cluster must be able to pull it.
-   - `env`: tool settings only. Leave `WORKSPACE_UI` and Bedrock settings to the gateway.
+Each team has its own rules, in its values for [charts/slipway](../charts/slipway/values.yaml) (`teams/<team>.yaml`). Nothing is
+inferred from a group's name.
 
-   Leave `volumes` and `volumeMounts` alone, or workspaces can't move between personas. On a local cluster `metadata` and
-   `resources` are filled in for you.
-3. Update the tool summary in `services/workspace-gateway/setup.go` and test all three orchestrators.
-4. Give it to a group, then run `just kind-up`:
-   ```sh
-   QUARK8S_PERSONAS=data_team=data,quark8s_profile_engineering=engineering
-   ```
+| Value | Decides |
+| --- | --- |
+| `oidc.allowedGroups` | Who can sign in |
+| `personaGroups` | Which persona a new workspace gets: ordered `{group, persona}` rules |
+| `workspaces.defaultPersona` | The persona of everyone else |
+| `adminGroups` | Who is an admin |
+| `multiWorkspaceGroups` | Who else may use extra workspaces |
+| `bedrock.groups` | Whose new workspaces may use Bedrock |
 
-## Change or remove a persona on a local cluster
+`just team-deploy <team>` applies them. Groups and their members are managed in your SSO, not in quark8s. **Admin → Groups**
+shows who was in what when they last visited.
 
-Edit or delete its template, run `just kind-up`, then `just kind-migrate` to update the workspaces already on it. A removed
-persona's workspaces become `base`. Files in `/home/dev` are kept; anything running in the workspace stops.
+## Add, change or remove a persona
 
-Remove its rules from `QUARK8S_PERSONAS` too: `kind-up` refuses a rule for a persona that doesn't exist.
+A persona is a name and the image it runs, under `workspaces` in the team's values:
 
-## Hosted on AWS
+```yaml
+workspaces:
+  personas: { base: base, engineering: base, sre: sre, data: data }
+  images:
+    data: { repository: registry.example.com/slipway/workspace-data, digest: "sha256:..." }
+personaGroups:
+  - { group: data_team, persona: data }
+```
 
-Here the rules are shared by everyone, so they are reviewed Terraform variables, not anyone's `.env`. On managed EKS
-(eks-quark8s-1) each is one variable in [oidc.tf](../infra/terraform/envs/eks-quark8s-1/oidc.tf), with defaults there
-and per-environment values in its `*.local.auto.tfvars`. `just gateway-deploy` and `just oauth2-proxy` render them
-into the manifests as written (`scripts/render_platform_config.py`); nothing is inferred from a group's name.
+1. Build the image from one of this repository's ([images](../images/README.md)). It must be pullable without a login.
+2. Add the persona's tools to the summary in `services/workspace-gateway/setup.go` and test all three orchestrators.
+3. Run `just team-deploy <team>`, then `just team-migrate <team>` for workspaces already on a persona you changed.
 
-- **Rules:** `persona_groups` (the gateway's `PERSONA_GROUPS`), ordered `group=persona` pairs.
-- **Who can sign in:** `oidc_allowed_groups` (oauth2-proxy's `allowed_groups`). Every group in a rule, every admin
-  group and, with Bedrock on, every Bedrock group must also be listed; Terraform and the render script both check.
-- **Who is an admin:** `admin_groups` (`ADMIN_GROUPS`). Who may use extra workspaces: `multi_workspace_groups`.
-- **Who gets Bedrock:** `bedrock_groups` (`BEDROCK_GROUPS`), only with `enable_bedrock = true`.
+The chart renders each persona's template from one file, `charts/slipway/files/workspaces/template.yaml`. Leave its `volumes`
+and `volumeMounts` alone, or workspaces can't move between personas. On a local cluster, add the persona to the chart's own
+`values.yaml` and run `just kind-up`.
 
-The values in [deployment.yaml](../k8s/platform/workspace-gateway/deployment.yaml) and
-[values.yaml](../k8s/platform/oauth2-proxy/values.yaml) are the samples the render starts from.
+Before removing a persona, remove its rules and move its workspaces to another:
 
-Groups and their members are managed in your SSO, not in quark8s. **Admin → Groups** shows who was in what when they last
-visited.
+```sh
+kubectl -n slipway-<team> exec deployment/workspace-gateway -- /workspace-gateway migrate -assign OLD=NEW
+```
 
-To add a persona, follow the local steps, and also give the template its own `metadata.name` (`workspace-<persona>-v1`), list
-its files in [k8s/platform/workspace-gateway/kustomization.yaml](../k8s/platform/workspace-gateway/kustomization.yaml), and
-add the template to `TEMPLATES` in [scripts/image-push.py](../scripts/image-push.py) so it gets new images. Then run
-`just gateway-deploy`.
-
-To move every workspace on one persona to another: `scripts/workspace.py migrate --assign OLD=NEW`.
+This keeps the files in `/home/dev` and stops anything running in the workspace.

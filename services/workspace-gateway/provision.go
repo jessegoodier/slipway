@@ -1,8 +1,8 @@
 package main
 
 // Provisioning through ate-api with the gateway's own ServiceAccount token (principal
-// system:serviceaccount:agent-system:workspace-gateway, a global owner through the global AccessPolicy in
-// k8s/platform/workspace-gateway/ate-access-policy.yaml), and browser pairing through the workspace's
+// system:serviceaccount:slipway-<team>:workspace-gateway, a global owner through the global AccessPolicy that
+// `just platform-teams` writes), and browser pairing through the workspace's
 // pairing endpoint (images/base/rootfs/usr/local/bin/workspace-pairing) on actor port 8081, via atenet-router.
 // The idle controller (idle.go) uses the same client and endpoint to suspend, resume and probe workspaces.
 
@@ -56,9 +56,8 @@ type ateProvisioner struct {
 	addr, serverName string // api.ate-system.svc:443, api.ate-system.svc
 	caFile           string // servicedns ClusterTrustBundle (same signer as the router's serving cert)
 	tokenFile        string // projected ServiceAccount token, audience api.ate-system.svc
-	templateDir      string // holds k8s/workspaces/template-<persona>.yaml (protojson as YAML)
-	egressFile       string // k8s/workspaces/egress-policy.yaml; the Bedrock and Kiro rules beside it (egressPolicy)
-	image            string // overrides the base persona's image when set
+	templateDir      string // holds template-<persona>.yaml (protojson as YAML)
+	egressFile       string // egress-policy.yaml; the Bedrock and Kiro rules beside it (egressPolicy)
 	pairPort         int
 	pair             *http.Client // DialContext through atenet-router
 	pollEvery        time.Duration
@@ -154,26 +153,6 @@ const anthropicRulesFile = "egress-rules-anthropic.yaml"
 
 // openaiRulesFile holds the OpenAI API key rules, beside egress-policy.yaml.
 const openaiRulesFile = "egress-rules-openai.yaml"
-
-func (p *ateProvisioner) hasKiroRules() bool {
-	_, err := os.Stat(filepath.Join(filepath.Dir(p.egressFile), kiroRulesFile))
-	return err == nil
-}
-
-func (p *ateProvisioner) hasOpenRouterRules() bool {
-	_, err := os.Stat(filepath.Join(filepath.Dir(p.egressFile), openrouterRulesFile))
-	return err == nil
-}
-
-func (p *ateProvisioner) hasAnthropicRules() bool {
-	_, err := os.Stat(filepath.Join(filepath.Dir(p.egressFile), anthropicRulesFile))
-	return err == nil
-}
-
-func (p *ateProvisioner) hasOpenAIRules() bool {
-	_, err := os.Stat(filepath.Join(filepath.Dir(p.egressFile), openaiRulesFile))
-	return err == nil
-}
 
 // egressPolicy is an actor's egress policy, built from three rule sets, in this order:
 //   - egress-policy.yaml, everyone's: open passthrough, plus GitHub and Bob credentials.
@@ -295,9 +274,6 @@ func (p *ateProvisioner) Provision(ctx context.Context, ref actorRef, persona st
 		return err
 	}
 	tmpl.Metadata.Atespace = ref.atespace
-	if p.image != "" && persona == defaultPersona {
-		tmpl.Containers[0].Image = p.image
-	}
 	c, done, err := p.client()
 	if err != nil {
 		return err
@@ -363,7 +339,7 @@ type workspaceUpgrader interface {
 	Upgrade(ctx context.Context, ref actorRef, persona string, opts egressOptions, step func(string)) error
 }
 
-// Upgrade does for one actor what `scripts/workspace.py migrate` does for all of them: the egress policy (it may
+// Upgrade does for one actor what `workspace-gateway migrate` does for all of them: the egress policy (it may
 // differ between template versions; running actors use it from their next connection), a synchronous suspend of a
 // running actor (its snapshot is in S3 when it returns) or a revert of a crashed one, the template in the actor's
 // atespace, then the repoint, which Substrate allows only while the actor is SUSPENDED. The actor stays suspended and
@@ -378,9 +354,6 @@ func (p *ateProvisioner) Upgrade(ctx context.Context, ref actorRef, persona stri
 		return err
 	}
 	tmpl.Metadata.Atespace = ref.atespace
-	if p.image != "" && persona == defaultPersona { // as Provision
-		tmpl.Containers[0].Image = p.image
-	}
 	target := tmpl.GetMetadata().GetName()
 	c, done, err := p.client()
 	if err != nil {

@@ -430,7 +430,7 @@ type onboardView struct {
 
 	DesktopLink       string         // one-time pairing link for the Quark apps
 	DesktopQR         template.HTML  // DesktopLink as a QR code, for the phone app
-	GitHub            bool           // a GitHub App is configured (META#github-app or Secret/github-app)
+	GitHub            bool           // a GitHub App is configured (in the browser, or by Secret)
 	GitHubInstallURL  string         // "" when off or the app's slug is unknown
 	GitHubLogin       string         // "" when not connected
 	Initial           string         // avatar letter
@@ -519,7 +519,7 @@ type settingsResponse struct {
 	extras       bool   // the user may use extra workspaces (mayUseExtraWorkspaces)
 	advancedPage bool   // render the advanced page, not /quark8s/settings
 	currentExtra string // the extra workspace this browser is switched to, "" = main
-	groups       string // the request's recorded SSO groups (storedGroups), for the SSH switches
+	groups       string // the request's recorded SSO groups (storedGroups, persona.go), for the SSH switches
 }
 
 func (g *gateway) onboard(w http.ResponseWriter, r *http.Request, email string) {
@@ -539,7 +539,7 @@ func (g *gateway) onboard(w http.ResponseWriter, r *http.Request, email string) 
 		current = currentExtra(r)
 	}
 	w = settingsResponse{w, admin, extras, advancedRoutes[r.URL.Path], current,
-		storedGroups(groupList(r.Header.Values(g.groupsHeader)), g.admins)}
+		g.storedGroups(r)}
 	switch {
 	case (r.URL.Path == setupPath || r.URL.Path == settingsPath || r.URL.Path == dashboardPath) && r.Method == http.MethodGet && !noticeAcked(r):
 		showFirstVisitNotice(w)

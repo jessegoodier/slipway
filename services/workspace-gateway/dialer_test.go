@@ -146,12 +146,12 @@ func echo(c net.Conn) { _, _ = io.Copy(c, c); _ = c.Close() }
 
 func TestDialActorConnect(t *testing.T) {
 	fr := startFakeRouter(t, echo)
-	c, err := fr.dialer.dialActor(context.Background(), "u-jesse", "workspace", 8080)
+	c, err := fr.dialer.dialActor(context.Background(), "acme-u-jesse", "workspace", 8080)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if got := fr.lastActor.Load(); got != "u-jesse/workspace" {
+	if got := fr.lastActor.Load(); got != "acme-u-jesse/workspace" {
 		t.Fatalf("ate-target-actor = %v", got)
 	}
 	if got := fr.lastHost.Load(); got != "workspace:8080" {
@@ -167,7 +167,7 @@ func TestDialActorConnect(t *testing.T) {
 func TestDialActorRetriesWhileResuming(t *testing.T) {
 	fr := startFakeRouter(t, echo)
 	fr.failFirst = []int{503, 504}
-	c, err := fr.dialer.dialActor(context.Background(), "u-jesse", "workspace", 8080)
+	c, err := fr.dialer.dialActor(context.Background(), "acme-u-jesse", "workspace", 8080)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,12 +187,12 @@ func TestDialActorRevertsCrashed(t *testing.T) {
 		reverts = append(reverts, atespace+"/"+actor)
 		return nil
 	}
-	c, err := fr.dialer.dialActor(context.Background(), "u-jesse", "workspace", 8080)
+	c, err := fr.dialer.dialActor(context.Background(), "acme-u-jesse", "workspace", 8080)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = c.Close()
-	if len(reverts) != 1 || reverts[0] != "u-jesse/workspace" || fr.connects.Load() != 3 {
+	if len(reverts) != 1 || reverts[0] != "acme-u-jesse/workspace" || fr.connects.Load() != 3 {
 		t.Fatalf("reverts %v, connects %d", reverts, fr.connects.Load())
 	}
 }
@@ -200,7 +200,7 @@ func TestDialActorRevertsCrashed(t *testing.T) {
 func TestDialActorNoRetryOnForbidden(t *testing.T) {
 	fr := startFakeRouter(t, echo)
 	fr.failFirst = []int{403}
-	_, err := fr.dialer.dialActor(context.Background(), "u-jesse", "workspace", 8080)
+	_, err := fr.dialer.dialActor(context.Background(), "acme-u-jesse", "workspace", 8080)
 	var se *statusError
 	if !errors.As(err, &se) || se.code != 403 {
 		t.Fatalf("err = %v", err)
@@ -213,19 +213,19 @@ func TestDialActorNoRetryOnForbidden(t *testing.T) {
 func TestDialActorRejectsWrongRouterCert(t *testing.T) {
 	fr := startFakeRouter(t, echo)
 	fr.dialer.serverName = "evil.example"
-	if _, err := fr.dialer.dialActor(context.Background(), "u-jesse", "workspace", 8080); err == nil {
+	if _, err := fr.dialer.dialActor(context.Background(), "acme-u-jesse", "workspace", 8080); err == nil {
 		t.Fatal("expected TLS verification failure")
 	}
 }
 
 func TestDialContextAddr(t *testing.T) {
 	fr := startFakeRouter(t, echo)
-	c, err := fr.dialer.DialContext(context.Background(), "tcp", upstreamHost("u-jesse", "workspace", 8080))
+	c, err := fr.dialer.DialContext(context.Background(), "tcp", upstreamHost("acme-u-jesse", "workspace", 8080))
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = c.Close()
-	if got := fr.lastActor.Load(); got != "u-jesse/workspace" {
+	if got := fr.lastActor.Load(); got != "acme-u-jesse/workspace" {
 		t.Fatalf("ate-target-actor = %v", got)
 	}
 	if _, err := fr.dialer.DialContext(context.Background(), "tcp", "nodot:8080"); err == nil {

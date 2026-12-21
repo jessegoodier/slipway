@@ -1,0 +1,164 @@
+{{- $v := .Values }}
+{{- $urls := $v.extraPublicUrls }}
+{{- if $v.hostname }}{{ $urls = prepend $urls (printf "https://%s" $v.hostname) }}{{ end }}
+{{- $rules := list }}
+{{- range $v.personaGroups }}{{ $rules = append $rules (printf "%s=%s" .group .persona) }}{{ end }}
+# SPIFFE ID spiffe://cluster.local/ns/slipway-<team>/sa/workspace-gateway: on atenet-router's allowlist and a Substrate global
+# owner, both from platform.yaml. It needs no Kubernetes API access.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: workspace-gateway
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "workspace-gateway") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: workspace-gateway
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "workspace-gateway") | nindent 4 }}
+spec:
+  selector:
+    app: workspace-gateway
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+---
+{{- if gt (int $v.gateway.replicas) 1 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: workspace-gateway
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "workspace-gateway") | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: workspace-gateway
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workspace-gateway
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "workspace-gateway") | nindent 4 }}
+spec:
+  replicas: {{ $v.gateway.replicas }}
+  selector:
+    matchLabels:
+      app: workspace-gateway
+  template:
+    metadata:
+      labels:
+        {{- include "slipway.labels" (dict "root" . "name" "workspace-gateway") | nindent 8 }}
+      annotations:
+        checksum/workspaces: {{ include (print $.Template.BasePath "/workspaces.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: workspace-gateway
+      terminationGracePeriodSeconds: 30
+      {{- include "slipway.pod" (dict "root" . "name" "workspace-gateway") | nindent 6 }}
+      securityContext:
+        {{- include "slipway.podSecurity" . | nindent 8 }}
+      containers:
+        - name: gateway
+          image: {{ include "slipway.image" (dict "root" . "name" "workspace-gateway") }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - { name: TEAM, value: {{ $v.team | quote }} }
+            - name: POD_NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            {{- include "slipway.dbEnv" (dict "root" . "login" "gateway") | nindent 12 }}
+            # The other logins, which the gateway grants their tables when it migrates the schema.
+            - { name: DB_CREDENTIALS_ROLE, value: {{ $v.postgres.users.credentials | quote }} }
+            {{- if $v.ssh.enabled }}
+            - { name: DB_SSH_ROLE, value: {{ $v.postgres.users.ssh | quote }} }
+            {{- end }}
+            - { name: ENCRYPTION_KEYS, value: /var/run/encryption/keys }
+            - { name: EMAIL_HEADER, value: X-Forwarded-Email } # oauth2-proxy replaces any the browser sent
+            # Proof that the header came from oauth2-proxy: the user's ID token (idtoken.go).
+            - { name: OIDC_ISSUER_URL, value: {{ $v.oidc.issuerUrl | default "https://no-sso.invalid" | quote }} }
+            {{- if $v.oidc.enforceIdToken }}
+            - name: OIDC_CLIENT_ID
+              valueFrom: { secretKeyRef: { name: {{ $v.oidc.existingSecret }}, key: client-id } }
+            {{- else }}
+            - { name: OIDC_CLIENT_ID, value: not-enforced }
+            {{- end }}
+            - { name: OIDC_GROUPS_CLAIM, value: {{ $v.oidc.groupsClaim | quote }} }
+            - { name: ID_TOKEN_ENFORCE, value: {{ $v.oidc.enforceIdToken | quote }} }
+            {{- if $v.oidc.caConfigMap }}
+            - { name: SSL_CERT_DIR, value: /var/run/oidc-ca } # beside the image's public CAs
+            {{- end }}
+            - { name: PUBLIC_URL, value: {{ join "," $urls | quote }} }
+            - { name: GITHUB_APP_SECRET_DIR, value: /run/github-app }
+            - { name: QUARK8S_GITHUB_APP, value: {{ $v.gateway.githubAppName | quote }} }
+            - { name: QUARK8S_GITHUB_ORG, value: {{ $v.gateway.githubAppOrg | quote }} }
+            - { name: WORKSPACE_CAP, value: {{ $v.workspaces.cap | quote }} }
+            - { name: WORKSPACE_TEMPLATE_DIR, value: /etc/workspace-gateway }
+            - { name: WORKSPACE_EGRESS_POLICY, value: /etc/workspace-gateway/egress-policy.yaml }
+            - { name: DEFAULT_PERSONA, value: {{ $v.workspaces.defaultPersona | quote }} }
+            - { name: PERSONA_GROUPS, value: {{ join "," $rules | quote }} }
+            - { name: SIGN_IN_GROUPS, value: {{ join "," $v.oidc.allowedGroups | quote }} }
+            - { name: ADMIN_GROUPS, value: {{ join "," $v.adminGroups | quote }} }
+            - { name: MULTI_WORKSPACE_GROUPS, value: {{ join "," $v.multiWorkspaceGroups | quote }} }
+            - { name: IDLE_TIMEOUT, value: {{ $v.gateway.idleTimeout | quote }} }
+            - { name: IDLE_TIMEOUT_MAX, value: {{ $v.gateway.idleTimeoutMax | quote }} }
+            - { name: SSO_STALE_AFTER, value: {{ $v.gateway.ssoStaleAfter | quote }} }
+            - { name: PROMETHEUS_URL, value: {{ $v.gateway.prometheusUrl | quote }} }
+            - { name: NODE_USD_PER_HOUR, value: {{ $v.gateway.nodeUsdPerHour | toJson | quote }} }
+            - { name: SSH_ACCESS, value: {{ $v.ssh.enabled | ternary $v.ssh.mode "disabled" }} }
+            - { name: SSH_HOST, value: {{ $v.ssh.host | quote }} }
+            - { name: SSH_PORT, value: {{ $v.ssh.port | quote }} }
+            {{- if $v.bedrock.enabled }}
+            - { name: BEDROCK_ENABLED, value: "true" }
+            - { name: BEDROCK_GROUPS, value: {{ join "," $v.bedrock.groups | quote }} }
+            - { name: DB_BEDROCK_ROLE, value: {{ $v.postgres.users.bedrock | quote }} }
+            - { name: DEFAULT_DAILY_LIMIT_USD, value: {{ $v.bedrock.defaultDailyLimitUsd | quote }} }
+            {{- end }}
+          lifecycle: # let the route drop this endpoint before the listener closes
+            preStop: { sleep: { seconds: 5 } }
+          startupProbe: # the database may be starting too, and the first replica migrates it
+            httpGet: { path: /quark8s/healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /quark8s/healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /quark8s/healthz, port: http }
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            {{- include "slipway.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - { name: router-client, mountPath: /var/run/router-client, readOnly: true }
+            - { name: ate-api, mountPath: /var/run/ate-api, readOnly: true }
+            - { name: workspace-manifests, mountPath: /etc/workspace-gateway, readOnly: true }
+            - { name: github-app, mountPath: /run/github-app, readOnly: true }
+            - { name: encryption, mountPath: /var/run/encryption, readOnly: true }
+            {{- if $v.oidc.caConfigMap }}
+            - { name: oidc-ca, mountPath: /var/run/oidc-ca, readOnly: true }
+            {{- end }}
+            {{- include "slipway.dbMount" . | nindent 12 }}
+      volumes:
+        {{- include "slipway.routerVolume" . | nindent 8 }}
+        - name: ate-api # bearer token for ate-api
+          projected:
+            sources:
+              - serviceAccountToken: { audience: api.ate-system.svc, expirationSeconds: 3600, path: token }
+        - name: workspace-manifests
+          configMap: { name: workspace-manifests }
+        - name: github-app
+          secret: { secretName: {{ $v.githubApp.existingSecret }}, optional: true, defaultMode: 0440 }
+        - name: encryption
+          secret: { secretName: {{ $v.encryption.existingSecret }}, defaultMode: 0440 }
+        {{- if $v.oidc.caConfigMap }}
+        - name: oidc-ca
+          configMap: { name: {{ $v.oidc.caConfigMap }} }
+        {{- end }}
+        {{- include "slipway.dbVolume" . | nindent 8 }}

@@ -1,7 +1,7 @@
 # Weekly (and on demand): open a PR that pins the newest stable Agent Substrate release at least 7 days old
 # (scripts/substrate-bump.py: tag -> commit, image index digests, gVisor sha256s, vendored-file check, AWS patch check).
 # Unlike update-workspace-images this never merges by itself: a Substrate bump is a platform rollout
-# (`just substrate-mirror`, `terraform apply`, `just substrate`, `just ws-deploy`), which needs AWS and a person.
+# (`just platform` on each cluster; on EKS `just substrate-mirror` and `terraform apply` first), which needs a person.
 # Needs the repo setting "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General). No AWS access.
 name: update-substrate
 
@@ -84,12 +84,8 @@ jobs:
           \`k8s/substrate/release.json\`: commit, image index digests, gVisor sha256s. The vendored files are unchanged
           and \`k8s/substrate/patches/ate-setup-aws.patch\` applies (the script checked both).
 
-          Read the release notes, then after merge roll it out:
-          1. \`just substrate-mirror\` (ECR images and S3 gVisor tarballs, pinned digests only)
-          2. \`terraform apply\` in \`infra/terraform/envs/eks-quark8s-1\` (\`substrate_image_tag\`)
-          3. \`just substrate\` (fails if a running image is not a pinned digest)
-          4. \`just ws-deploy\` then \`just ws-migrate\` (worker image), \`just netpol\` and \`scripts/netpol-probe.py\`
-          kind: \`just kind-up\`.
+          Read the release notes, then after merge roll it out on each cluster with \`just platform\`, then \`scripts/netpol-probe.py\`.
+          On EKS first \`just substrate-mirror\` and \`just tf-plan tf-apply\` (\`substrate_image_tag\`). kind: \`just kind-up\`.
           EOF
           )
           url=$(gh pr create --base "${{ github.ref_name }}" --head "$BRANCH" --title "substrate: pin $VERSION" --body "$body")

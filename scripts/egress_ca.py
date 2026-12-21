@@ -13,10 +13,10 @@
 Workspaces resume from memory snapshots, so long-running processes keep the trust bundle they read at start. Node
 (Quark's server) reads NODE_EXTRA_CA_CERTS once, so a new CA after a wake makes every Quark call to GitHub fail TLS with
 "Could not reach GitHub" while new processes (gh, git) work. ate-setup keeps an existing pool Secret, so restoring
-the old one before `substrate-install` keeps the CA, and every resumed process keeps trusting it.
+the old one before `just platform` keeps the CA, and every resumed process keeps trusting it.
 
-  backup   copy the cluster's Secret to Secrets Manager (`just sleep` runs it first; substrate-install after install)
-  restore  recreate the Secret from Secrets Manager if the cluster has none (substrate-install, before ate-setup)
+  backup   copy the cluster's Secret to Secrets Manager (`just sleep` runs it first; `just platform` after install)
+  restore  recreate the Secret from Secrets Manager if the cluster has none (`just platform`, before ate-setup)
 
 The CA's private key only travels through boto3 and kubectl's stdin/stdout, never argv or the terminal.
 """

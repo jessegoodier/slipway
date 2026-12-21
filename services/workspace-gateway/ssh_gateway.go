@@ -30,8 +30,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/net/websocket"
 )
@@ -414,10 +412,6 @@ func sshMain() error {
 	if err != nil {
 		return errors.New("bad PAIRING_PORT")
 	}
-	users := os.Getenv("USERS_TABLE")
-	if users == "" {
-		return errors.New("USERS_TABLE is required")
-	}
 	pemKey, err := os.ReadFile(env("SSH_HOST_KEY", "/var/run/ssh-gateway/host-key"))
 	if err != nil {
 		return err
@@ -426,15 +420,16 @@ func sshMain() error {
 	if err != nil {
 		return fmt.Errorf("SSH_HOST_KEY: %w", err)
 	}
-	cfg, err := config.LoadDefaultConfig(context.Background(), config.WithRegion(env("AWS_REGION", "us-east-1")))
+	d, err := routerDialerFromEnv(90 * time.Second)
 	if err != nil {
 		return err
 	}
-	d := routerDialerFromEnv(90 * time.Second)
-	if _, err := d.tlsConfig(); err != nil { // fail fast on a missing projected volume
-		return fmt.Errorf("router tls: %w", err)
+	reg, _, err := registryFromEnv(context.Background()) // as the ssh login, which can only read (shared/db sshGrants)
+	if err != nil {
+		return err
 	}
-	g := &sshGateway{reg: &ddbRegistry{ddb: dynamodb.NewFromConfig(cfg), users: users, now: time.Now}, mode: mode,
+	defer reg.db.Close()
+	g := &sshGateway{reg: reg, mode: mode,
 		admins: parseAdminGroups(env("ADMIN_GROUPS", defaultAdminGroups)), staleAfter: staleAfter, now: time.Now,
 		dial: dialWorkspaceSSH(d, pairPort), hostKey: hostKey,
 		handshakes: make(chan struct{}, sshMaxHandshakes), conns: map[string]int{}}

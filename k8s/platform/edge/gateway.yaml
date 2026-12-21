@@ -58,7 +58,7 @@ spec:
           from: Same
     # Re-encrypts the NLB hop: browsers see the NLB's ACM certificate, never this one.
     # Only these namespaces may publish routes on the internet: an HTTPRoute anywhere else would bypass oauth2-proxy.
-    # Adding a namespace here makes its routes public; give it its own auth and add it to the edge-proxy egress
+    # `just platform` labels the team namespaces. Labelling another makes its routes public; give it its own auth and add it to the edge-proxy egress
     # allow-list (k8s/platform/network-policy/envoy-gateway.yaml).
     - name: https
       protocol: HTTPS
@@ -71,10 +71,8 @@ spec:
         namespaces:
           from: Selector
           selector:
-            matchExpressions:
-              - key: kubernetes.io/metadata.name
-                operator: In
-                values: [oauth2-proxy, agent-system, website]
+            matchLabels:
+              slipway.dev/public-routes: "true"
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

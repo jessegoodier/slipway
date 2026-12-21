@@ -1,4 +1,4 @@
-# Substrate metrics for kube-prometheus-stack (`just monitoring`, `just monitoring-minimal`, `just kind-monitoring`), shown on
+# Substrate metrics for kube-prometheus-stack (`just monitoring`, `just kind-monitoring`), shown on
 # /quark8s/admin/resources (services/workspace-gateway/resources.go).
 #
 # atelet is the only per-workspace source: ate_actor_stats_{memory_working_set_bytes,cpu_time_seconds_total}, one series

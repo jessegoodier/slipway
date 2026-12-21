@@ -75,9 +75,17 @@ output "ecr_registry" {
   value = "${local.account_id}.dkr.ecr.${var.region}.amazonaws.com"
 }
 
+output "enable_ecr" {
+  value = var.enable_ecr
+}
+
 # ATE_IMAGE_REPO
 output "substrate_image_repo" {
-  value = "${local.account_id}.dkr.ecr.${var.region}.amazonaws.com/substrate"
+  value = var.enable_ecr ? "${local.account_id}.dkr.ecr.${var.region}.amazonaws.com/substrate" : "ghcr.io/agent-substrate/substrate"
+}
+
+output "substrate_database" {
+  value = var.substrate_database
 }
 
 # ATE_IMAGE_TAG
@@ -95,19 +103,19 @@ output "ecr_repository_urls" {
 }
 
 output "rds_endpoint" {
-  value = aws_db_instance.substrate.address
+  value = one(aws_db_instance.substrate[*].address)
 }
 
 output "rds_port" {
-  value = aws_db_instance.substrate.port
+  value = one(aws_db_instance.substrate[*].port)
 }
 
 output "rds_db_name" {
-  value = aws_db_instance.substrate.db_name
+  value = one(aws_db_instance.substrate[*].db_name)
 }
 
 output "rds_master_secret_arn" {
-  value = aws_db_instance.substrate.master_user_secret[0].secret_arn
+  value = one(aws_db_instance.substrate[*].master_user_secret[0].secret_arn)
 }
 
 output "rds_owner_login" {
@@ -129,5 +137,5 @@ output "rds_ca_bundle_url" {
 }
 
 output "rds_security_group_id" {
-  value = aws_security_group.rds.id
+  value = one(aws_security_group.rds[*].id)
 }

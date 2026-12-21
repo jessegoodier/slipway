@@ -1,7 +1,7 @@
 # kube-prometheus-stack (k8s/platform/monitoring). Prometheus and Grafana have no network auth, so only Prometheus may
 # scrape the pods here, and only Grafana and workspace-gateway (/quark8s/admin/resources) may query Prometheus. People
 # reach Grafana with `just grafana` (port-forward, which NetworkPolicy doesn't see). node-exporter is hostNetwork, so no
-# policy applies to it. The VPC CIDR below is eks-quark8s-1's; scripts/minimal_aws.py rewrites it for a minimal cluster.
+# policy applies to it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -17,24 +17,24 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: grafana
-        # The gateway checks the admin group and sends only its own fixed queries.
+        # Every team's gateway checks the admin group and sends only its own fixed queries.
         - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: agent-system
+            matchExpressions:
+              - { key: slipway.dev/team, operator: Exists }
           podSelector:
             matchLabels:
               app: workspace-gateway
       ports:
         - { port: 9090, protocol: TCP }
   egress:
-    # Scrape targets are pod and node IPs anywhere in the VPC (kubelet, node-exporter, API server endpoints, CoreDNS,
+    # Scrape targets are pod and node IPs anywhere in the cluster network (kubelet, node-exporter, API server endpoints, CoreDNS,
     # ServiceMonitors in other namespaces), on whatever port the monitor names. No internet.
     - to:
         - ipBlock:
-            cidr: 10.42.0.0/16
+            cidr: CLUSTER_NETWORK
     - to:
         - ipBlock:
-            cidr: 172.20.0.1/32 # kube API ClusterIP (service discovery)
+            cidr: KUBE_API # the kube API (service discovery)
       ports:
         - { port: 443, protocol: TCP }
 ---
@@ -57,7 +57,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: 172.20.0.1/32 # kube API ClusterIP (operator, kube-state-metrics, Grafana's sidecars)
+            cidr: KUBE_API # the kube API (operator, kube-state-metrics, Grafana's sidecars)
       ports:
         - { port: 443, protocol: TCP }
 ---
@@ -80,7 +80,7 @@ spec:
         - { port: 9090, protocol: TCP }
 ---
 # Prometheus operator admission webhook (port 10250), called by the API server from control-plane ENIs in the VPC
-# (their IPs rotate, so the VPC CIDR). failurePolicy Ignore: if this breaks, bad rules are accepted, nothing fails.
+# (their IPs can rotate, so the cluster network). failurePolicy Ignore: if this breaks, bad rules are accepted, nothing fails.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -94,6 +94,6 @@ spec:
   ingress:
     - from:
         - ipBlock:
-            cidr: 10.42.0.0/16
+            cidr: CLUSTER_NETWORK
       ports:
         - { port: 10250, protocol: TCP }

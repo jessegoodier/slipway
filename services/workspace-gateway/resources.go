@@ -1,7 +1,7 @@
 package main
 
 // Admin Resources page under /quark8s/admin/resources: CPU, memory and storage from Prometheus (PROMETHEUS_URL,
-// `just monitoring`, minimal: `just monitoring-minimal`), joined with the workspaces admin.go reads. Admins only (serveAdmin checks).
+// `just monitoring`), joined with the workspaces admin.go reads. Admins only (serveAdmin checks).
 //
 //	/quark8s/admin/resources                  the page; static/resources.js draws it with uPlot
 //	.../resources/usage.json?window=&view=     memory and CPU over time, for one of usageViews
@@ -9,6 +9,9 @@ package main
 //	.../resources/storage.json?window=         node disks and persistent volumes
 //
 // The browser picks a window and a view by name from the tables below; no request text ever reaches PromQL.
+//
+// One Prometheus holds every team's series, so workspace queries carry $team, and pod and volume ones $namespace
+// (prometheus.go). Node and worker numbers are the whole cluster's: every team runs on the same ones.
 //
 // Workspace usage is atelet's (k8s/platform/monitoring/podmonitors.yaml). It labels usage with the actor's template, not
 // the actor. Templates live in each user's atespace, so a series is one user and persona: two workspaces of one user with
@@ -56,8 +59,8 @@ var resourceWindows = map[string]time.Duration{
 const (
 	wsLabels = `label_replace(%s, "persona", "$1", "ate_template_name", "(?:(?:t3|paperclip)-)?(?:br-)?workspace-([a-z0-9-]+)-v[0-9]+")`
 	wsBy     = "ate_template_atespace, persona"
-	podMem   = `container_memory_working_set_bytes{container!=""}`
-	podCPU   = `rate(container_cpu_usage_seconds_total{container!=""}[%s])`
+	podMem   = `container_memory_working_set_bytes{$namespace,container!=""}`
+	podCPU   = `rate(container_cpu_usage_seconds_total{$namespace,container!=""}[%s])`
 	nodeMem  = `node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes`
 	nodeCPU  = `rate(node_cpu_seconds_total{mode!~"idle|iowait|steal"}[%s])`
 	// What each level has to fit into: the workers' limits for workspaces (Substrate places them by those), what the
@@ -72,15 +75,6 @@ const (
 	diskMatch = `{fstype!~"tmpfs|ramfs|vfat|efivarfs",mountpoint!~"/boot.*"}`
 )
 
-// nodeUSDPerHour is the on-demand Linux price in us-east-1 of each instance type our clusters use (variables.tf), from the
-// AWS Pricing API (effective 2026-12-01, read 2026-12-14).
-// shortcut: hardcoded on-demand prices, no Savings Plans/RIs/Spot or other regions; read the Pricing API when those matter.
-var nodeUSDPerHour = map[string]float64{
-	"m7i.xlarge":  0.2016,
-	"r7a.4xlarge": 1.2172,
-	"r7i.8xlarge": 2.1168,
-}
-
 // Node hours by instance type, from kube-state-metrics' node labels (metricLabelsAllowlist in
 // k8s/platform/monitoring/values.yaml), sampled every 5 minutes as for the hours a workspace ran.
 // max by (node, ...) deduplicates overlapping scrapes during a kube-state-metrics rollout.
@@ -92,9 +86,9 @@ const (
 
 // nodeCost prices node hours by instance type. unpriced counts the hours of types missing from nodeUSDPerHour,
 // including nodes whose type label isn't recorded.
-func nodeCost(hours map[string]float64) (usd, unpriced float64) {
+func nodeCost(prices, hours map[string]float64) (usd, unpriced float64) {
 	for t, h := range hours {
-		if p, ok := nodeUSDPerHour[t]; ok {
+		if p, ok := prices[t]; ok {
 			usd += p * h
 		} else {
 			unpriced += h
@@ -104,8 +98,8 @@ func nodeCost(hours map[string]float64) (usd, unpriced float64) {
 }
 
 var (
-	wsMem = fmt.Sprintf(wsLabels, "ate_actor_stats_memory_working_set_bytes")
-	wsCPU = fmt.Sprintf(wsLabels, "rate(ate_actor_stats_cpu_time_seconds_total[%s])")
+	wsMem = fmt.Sprintf(wsLabels, "ate_actor_stats_memory_working_set_bytes{$team}")
+	wsCPU = fmt.Sprintf(wsLabels, "rate(ate_actor_stats_cpu_time_seconds_total{$team}[%s])")
 )
 
 // usageViews is every way the usage charts can be sliced.
@@ -125,7 +119,7 @@ func seriesName(l map[string]string) string {
 	for _, k := range []string{"ate_template_atespace", "persona", "namespace", "pod", "persistentvolumeclaim", "node", "device"} {
 		if v := l[k]; v != "" {
 			if k == "ate_template_atespace" {
-				v = strings.TrimPrefix(v, "u-")
+				v = userLabel(v)
 			}
 			parts = append(parts, v)
 		}
@@ -136,10 +130,20 @@ func seriesName(l map[string]string) string {
 	return strings.Join(parts, " / ")
 }
 
+// userLabel is the user in an atespace, for display: <team>-u-<user>.
+func userLabel(atespace string) string {
+	if _, user, ok := strings.Cut(atespace, "-u-"); ok {
+		return user
+	}
+	return atespace
+}
+
 type resourceSource struct {
 	prom *promClient
-	now  func() time.Time
-	mu   sync.Mutex
+	// nodeUSDPerHour prices each node.kubernetes.io/instance-type (NODE_USD_PER_HOUR); empty: no cost estimate.
+	nodeUSDPerHour map[string]float64
+	now            func() time.Time
+	mu             sync.Mutex
 	// cached JSON by dataset, window and view: at most a few dozen keys, as each comes from the tables above
 	cached map[string]cachedJSON
 }
@@ -418,7 +422,7 @@ func (s *resourceSource) workspaces(ctx context.Context, w time.Duration, g *gat
 	row := func(atespace, persona string) *resourceRow {
 		k := key{atespace, persona}
 		if rows[k] == nil {
-			rows[k] = &resourceRow{User: strings.TrimPrefix(atespace, "u-"), Persona: persona}
+			rows[k] = &resourceRow{User: userLabel(atespace), Persona: persona}
 		}
 		return rows[k]
 	}
@@ -454,22 +458,22 @@ func (s *resourceSource) workspaces(ctx context.Context, w time.Duration, g *gat
 		r.Nodes = append(r.Nodes, v.labels["node"])
 	})
 	// From every sample, so exact. A workspace changes series when it migrates or moves, hence max and not sum.
-	peak := fmt.Sprintf(wsLabels, "max_over_time(ate_actor_stats_memory_working_set_bytes["+over+"])")
+	peak := fmt.Sprintf(wsLabels, "max_over_time(ate_actor_stats_memory_working_set_bytes{$team}["+over+"])")
 	each("memory peak", fmt.Sprintf("max by (%s) (%s)", wsBy, peak), func(r *resourceRow, v promSeries) { r.MemPeak = v.values[0] })
 	each("memory p95", "quantile_over_time(0.95, "+mem+sub+")", func(r *resourceRow, v promSeries) { r.MemP95 = v.values[0] })
 	each("memory average", "avg_over_time("+mem+sub+")", func(r *resourceRow, v promSeries) { r.MemAvg = v.values[0] })
 	each("cpu now", cpu, func(r *resourceRow, v promSeries) { r.CPUNow = v.values[0] })
 	each("cpu peak", "max_over_time("+cpu+sub+")", func(r *resourceRow, v promSeries) { r.CPUPeak = v.values[0] })
-	each("cpu hours", sum(fmt.Sprintf(wsLabels, "increase(ate_actor_stats_cpu_time_seconds_total["+over+"])"))+" / 3600", func(r *resourceRow, v promSeries) { r.CPUHours = v.values[0] })
+	each("cpu hours", sum(fmt.Sprintf(wsLabels, "increase(ate_actor_stats_cpu_time_seconds_total{$team}["+over+"])"))+" / 3600", func(r *resourceRow, v promSeries) { r.CPUHours = v.values[0] })
 	// "It was running", every 2 minutes.
 	each("hours running", "count_over_time("+mem+sub+") / 30", func(r *resourceRow, v promSeries) { r.RunHours = v.values[0] })
-	restores, saves := `ate_actor_restore_duration_seconds_%s{ate_snapshot_phase="total"}`, `ate_actor_checkpoint_duration_seconds_count{ate_snapshot_phase="total"}`
+	restores, saves := `ate_actor_restore_duration_seconds_%s{$team,ate_snapshot_phase="total"}`, `ate_actor_checkpoint_duration_seconds_count{$team,ate_snapshot_phase="total"}`
 	each("resumes", events(fmt.Sprintf(restores, "count")), func(r *resourceRow, v promSeries) { r.Resumes = v.values[0] })
 	each("resume time", events(fmt.Sprintf(restores, "sum"))+" / "+events(fmt.Sprintf(restores, "count")),
 		func(r *resourceRow, v promSeries) { r.ResumeSec = v.values[0] })
-	each("snapshot size", events("atelet_snapshot_size_bytes_sum")+" / "+events(saves),
+	each("snapshot size", events("atelet_snapshot_size_bytes_sum{$team}")+" / "+events(saves),
 		func(r *resourceRow, v promSeries) { r.SnapshotBytes = v.values[0] })
-	each("crashes", events("ate_actor_crashes_total"), func(r *resourceRow, v promSeries) { r.Crashes = v.values[0] })
+	each("crashes", events("ate_actor_crashes_total{$team}"), func(r *resourceRow, v promSeries) { r.Crashes = v.values[0] })
 
 	total := func(name, q string, to **float64) {
 		ga.run(name, func() error {
@@ -503,7 +507,7 @@ func (s *resourceSource) workspaces(ctx context.Context, w time.Duration, g *gat
 		for _, r := range rs {
 			t.NodeHours[r.labels["label_node_kubernetes_io_instance_type"]] += *r.values[0]
 		}
-		t.NodeUSD, t.NodeUnpricedHours = nodeCost(t.NodeHours)
+		t.NodeUSD, t.NodeUnpricedHours = nodeCost(s.nodeUSDPerHour, t.NodeHours)
 		return err
 	})
 	total("node cpu busy", fmt.Sprintf(nodeCPUBusy, over, over), &t.NodeCPUBusy)
@@ -646,8 +650,8 @@ func (s *resourceSource) storage(ctx context.Context, w time.Duration) (*storage
 		fmt.Sprintf(by, "-deriv("+avail+"["+sp.over()+"])"), func(v []*volume) { out.Disks = v })
 	// The kubelet reports the real size and use of CSI volumes; for others there is only what the claim asked for.
 	byPVC := "max by (namespace, persistentvolumeclaim) (%s)"
-	read("volumes", fmt.Sprintf(byPVC, "kubelet_volume_stats_capacity_bytes")+" or "+fmt.Sprintf(byPVC, "kube_persistentvolumeclaim_resource_requests_storage_bytes"),
-		fmt.Sprintf(byPVC, "kubelet_volume_stats_used_bytes"), fmt.Sprintf(byPVC, "deriv(kubelet_volume_stats_used_bytes["+sp.over()+"])"),
+	read("volumes", fmt.Sprintf(byPVC, "kubelet_volume_stats_capacity_bytes{$namespace}")+" or "+fmt.Sprintf(byPVC, "kube_persistentvolumeclaim_resource_requests_storage_bytes{$namespace}"),
+		fmt.Sprintf(byPVC, "kubelet_volume_stats_used_bytes{$namespace}"), fmt.Sprintf(byPVC, "deriv(kubelet_volume_stats_used_bytes{$namespace}["+sp.over()+"])"),
 		func(v []*volume) { out.Volumes = v })
 	out.Problems = g.problems()
 	return out, nil
@@ -839,7 +843,7 @@ details.menu{position:relative}details.menu>summary{list-style:none}details.menu
 </style>` + adminBar(resourcesPath) + `
 <h1>Resources</h1>
 {{if not .}}<div class="flash err" role="alert">Prometheus isn't set up, so there is nothing to show. Set <code>PROMETHEUS_URL</code> on
-workspace-gateway and install it with <code>just monitoring</code> (minimal: <code>just monitoring-minimal</code>, kind: <code>just kind-monitoring</code>).</div>{{else}}
+workspace-gateway and install it with <code>just monitoring</code> (kind: <code>just kind-monitoring</code>).</div>{{else}}
 <div class="bar"><div class="seg" id="window" role="group" aria-label="Time window">
 <button type="button" data-v="24h">24h</button><button type="button" data-v="7d">7d</button><button type="button" data-v="30d">30d</button><button type="button" data-v="90d">90d</button></div>
 <span class="muted small" id="history"></span><span class="muted small" id="updated" style="margin-left:auto" aria-live="polite"></span>

@@ -1,0 +1,130 @@
+# Kind only, NEVER in k8s/platform: dev-sso stands in for oauth2-proxy and signs every request in as one fixed
+# identity. It overwrites X-Forwarded-Email, -User and -Groups (any client-sent value is replaced) with the
+# proxy_set_header lines in ConfigMap dev-sso-identity, which scripts/kind.py writes from `just kind-up`/`kind-as`
+# after validating them. There is no login and no ID token: the gateway's ID token check runs in shadow mode
+# (ID_TOKEN_ENFORCE=false), so it only logs "no Authorization header".
+#
+# scripts/kind.py applies it in the team's namespace, labelled app=oauth2-proxy, which the gateway's NetworkPolicy admits
+# (charts/slipway). The browser reaches it through kind-open's local HTTP proxy and a loopback kubectl port-forward. Only
+# localhost can reach the proxy unless QUARK8S_LISTEN=all makes that listen on every address, or a proxy such as tailscale
+# serve points at it.
+# Peers: to workspace-gateway:8080 only. Nothing from the pod network: the port-forward enters on loopback.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dev-sso-nginx
+data:
+  default.conf: |
+    # WebSockets (Quark) need the upgrade headers passed through.
+    map $http_upgrade $connection_upgrade {
+      default upgrade;
+      ''      close;
+    }
+    server {
+      listen 8080;
+      include /etc/nginx/identity/https-redirect.conf; # plain HTTP to QUARK8S_URL; empty when that isn't set
+      location / {
+        proxy_pass http://workspace-gateway:8080;
+        proxy_http_version 1.1;
+        # Host with its port: the gateway's CSRF check compares Origin (http://localhost:8080) with Host.
+        proxy_set_header Host $http_host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Authorization "";
+        include /etc/nginx/identity/identity.conf;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+        client_max_body_size 100m;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dev-sso
+  labels:
+    app: oauth2-proxy # what the gateway's NetworkPolicy admits
+    app.kubernetes.io/component: dev-sso
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oauth2-proxy
+      app.kubernetes.io/component: dev-sso
+  template:
+    metadata:
+      labels:
+        app: oauth2-proxy
+        app.kubernetes.io/component: dev-sso
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101 # nginx-unprivileged's nginx user
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: http
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: conf
+              mountPath: /etc/nginx/conf.d
+              readOnly: true
+            - name: identity
+              mountPath: /etc/nginx/identity
+              readOnly: true
+      volumes:
+        - name: conf
+          configMap:
+            name: dev-sso-nginx
+        - name: identity
+          configMap:
+            name: dev-sso-identity # written by scripts/kind.py
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dev-sso
+spec:
+  selector:
+    app: oauth2-proxy
+    app.kubernetes.io/component: dev-sso
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dev-sso
+spec:
+  podSelector:
+    matchLabels:
+      app: oauth2-proxy
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: workspace-gateway
+      ports:
+        - { port: 8080, protocol: TCP }

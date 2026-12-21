@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"shared/db/dbtest"
 	"strings"
 	"sync"
 	"testing"
@@ -19,9 +20,6 @@ import (
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/net/websocket"
-
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 type memSSHPolicy struct {
@@ -120,51 +118,15 @@ func TestSSHKeyFreshAndTarget(t *testing.T) {
 	}
 }
 
-type sshPolicyDDB struct {
-	registryDDB
-	in *dynamodb.UpdateItemInput
-}
-
-func (f *sshPolicyDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
-	f.in = in
-	return &dynamodb.UpdateItemOutput{}, nil
-}
-
-func (f *sshPolicyDDB) GetItem(context.Context, *dynamodb.GetItemInput, ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
-	return &dynamodb.GetItemOutput{Item: map[string]types.AttributeValue{"groups_off": &types.AttributeValueMemberSS{Value: []string{"quark8s_x"}}}}, nil
-}
-
-func TestSSHPolicyStore(t *testing.T) {
-	f := &sshPolicyDDB{}
-	d := &ddbRegistry{ddb: f, users: "users"}
-	ctx := context.Background()
-	if off, err := d.SSHGroupsOff(ctx); err != nil || !off["quark8s_x"] || off["quark8s_y"] {
-		t.Fatal(off, err)
-	}
-	for _, c := range []struct {
-		call func() error
-		pk   string
-		expr string
-	}{
-		{func() error { return d.SetSSHGroup(ctx, "quark8s_x", false) }, "META#ssh", "ADD groups_off :g"},
-		{func() error { return d.SetSSHGroup(ctx, "quark8s_x", true) }, "META#ssh", "DELETE groups_off :g"},
-		{func() error { return d.SetSSHUser(ctx, "jane", "off") }, "USER#jane", "SET ssh_access = :v"},
-		{func() error { return d.SetSSHUser(ctx, "jane", "") }, "USER#jane", "REMOVE ssh_access"},
-	} {
-		if err := c.call(); err != nil || *f.in.UpdateExpression != c.expr || str(f.in.Key, "pk") != c.pk {
-			t.Errorf("%s: %v %s", c.expr, err, *f.in.UpdateExpression)
-		}
-	}
-}
-
 func TestSSHAccessAdminForm(t *testing.T) {
 	pol := &memSSHPolicy{}
 	g := newGateway("X-Forwarded-Email", newMemRegistry(nil), &fakeProv{}, 8080, &routerDialer{})
 	g.sshMode, g.sshPolicy = sshVPN, pol
-	g.admin = &adminSource{now: time.Now, ddb: &fakeAdminDDB{users: []map[string]types.AttributeValue{
-		{"pk": s("USER#jane"), "email": s("jane@example.org"), "ws_status": s("ready"), "sso_groups": s("quark8s_users")},
-		{"pk": s("META#ssh"), "groups_off": &types.AttributeValueMemberSS{Value: []string{"quark8s_users"}}},
-	}}}
+	pool := dbtest.New(t)
+	seedUser(t, pool, "jane")
+	dbtest.Exec(t, pool, `UPDATE users SET sso_groups = 'quark8s_users'`)
+	dbtest.Exec(t, pool, `INSERT INTO ssh_groups_off VALUES ('quark8s_users')`)
+	g.admin = &adminSource{now: time.Now, db: pool}
 	post := func(groups, origin string, form url.Values) int {
 		r := httptest.NewRequest(http.MethodPost, sshAccessPath, strings.NewReader(form.Encode()))
 		r.Host = "t4.example"
@@ -291,10 +253,10 @@ func newSigner(t *testing.T) ssh.Signer {
 func TestSSHGateway(t *testing.T) {
 	now := time.Now()
 	mine, other, host := newSigner(t), newSigner(t), newSigner(t)
-	reg := &memSSHRegistry{owner: workspace{User: "jane", Status: statusReady, Ref: actorRef{"u-jane", "workspace"}, Groups: "quark8s_users," + defaultAdminGroups,
+	reg := &memSSHRegistry{owner: workspace{User: "jane", Status: statusReady, Ref: actorRef{"acme-u-jane", "workspace"}, Groups: "quark8s_users," + defaultAdminGroups,
 		SSOSeen: now, SSHManualFPs: []string{ssh.FingerprintSHA256(mine.PublicKey())}},
-		extras: map[string]*workspace{"gpu": {Name: "gpu", Status: statusReady, Ref: actorRef{"u-jane", "gpu"}},
-			"moving": {Name: "moving", Status: statusUpdating, Ref: actorRef{"u-jane", "moving"}}}}
+		extras: map[string]*workspace{"gpu": {Name: "gpu", Status: statusReady, Ref: actorRef{"acme-u-jane", "gpu"}},
+			"moving": {Name: "moving", Status: statusUpdating, Ref: actorRef{"acme-u-jane", "moving"}}}}
 	g := &sshGateway{reg: reg, mode: sshVPN, admins: parseAdminGroups(defaultAdminGroups), staleAfter: 24 * time.Hour,
 		now: func() time.Time { return now }, hostKey: host, handshakes: make(chan struct{}, 4), conns: map[string]int{},
 		dial: func(_ context.Context, ref actorRef) (io.ReadWriteCloser, error) { // greets with the actor, then echoes
@@ -344,7 +306,7 @@ func TestSSHGateway(t *testing.T) {
 		}
 		defer c.Close()
 		_, _ = io.WriteString(c, "hello")
-		want := "u-jane/" + strings.Split(target, ".")[0] + "\nhello"
+		want := "acme-u-jane/" + strings.Split(target, ".")[0] + "\nhello"
 		got := make([]byte, len(want))
 		if _, err := io.ReadFull(c, got); err != nil || string(got) != want {
 			t.Errorf("%s: %q %v", target, got, err)
@@ -415,7 +377,7 @@ func TestSSHBridge(t *testing.T) {
 	fr := startFakeRouter(t, func(c net.Conn) { conns <- c; <-block })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	c, err := dialWorkspaceSSH(fr.dialer, 8081)(ctx, actorRef{"u-jane", "workspace"})
+	c, err := dialWorkspaceSSH(fr.dialer, 8081)(ctx, actorRef{"acme-u-jane", "workspace"})
 	cancel() // the dial's deadline must not end the session
 	if err != nil {
 		t.Fatal(err)
@@ -431,7 +393,7 @@ func TestSSHBridge(t *testing.T) {
 	if _, err := io.ReadFull(c, got); err != nil || !bytes.Equal(got, big) {
 		t.Fatalf("echo: %v", err)
 	}
-	if got := <-asked; got != "workspace.u-jane:8081/tcp/2222" || fr.lastActor.Load() != "u-jane/workspace" {
+	if got := <-asked; got != "workspace.acme-u-jane:8081/tcp/2222" || fr.lastActor.Load() != "acme-u-jane/workspace" {
 		t.Errorf("asked for %s on actor %v", got, fr.lastActor.Load())
 	}
 }

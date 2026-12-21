@@ -1,12 +1,12 @@
-# Cluster network baseline: default deny in every namespace we run workloads in, plus the allow rules for third-party
-# workloads. Our own services keep their rules next to them (k8s/platform/*/networkpolicy.yaml, k8s/platform/egress).
-# Apply with `just netpol` (which applies those first); verify with scripts/netpol-probe.py.
+# Cluster network rules: default deny in every namespace the platform runs, and the allow rules for what runs there. A team's
+# rules come with its release (charts/slipway). `just platform` fills in KUBE_API and CLUSTER_NETWORK from platform.yaml and
+# skips namespaces that don't exist (scripts/slipway_platform.py policies). Verify with scripts/netpol-probe.py.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - baseline.yaml
   - ate-workspaces.yaml
-  - oauth2-proxy.yaml
+  - atenet-egress.yaml
   - envoy-gateway.yaml
   - monitoring.yaml
   - third-party.yaml

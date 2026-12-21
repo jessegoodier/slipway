@@ -1,0 +1,25 @@
+# ble.sh settings for workspace shells (loaded by /etc/bash/workspace.bash). A user's own ~/.blerc is not read; put
+# overrides in ~/.bashrc with `bleopt` / `ble-face` (it runs before ble.sh attaches at the first prompt).
+
+# Share history between live shells (tmux panes, several terminals).
+bleopt history_share=1
+
+# ble.sh prints "[ble: exit 1]" and "[ble: elapsed 3.2s]" after commands; starship already shows both.
+bleopt exec_errexit_mark=
+bleopt exec_elapsed_mark=
+# No inverse "%" marker when output does not end in a newline.
+bleopt prompt_eol_mark=
+# Fewer, quicker popups: suggestions come from history, the menu only on Tab.
+bleopt complete_auto_complete=1
+bleopt complete_menu_style=align-nowrap
+
+# Colors use the terminal's 16-color palette, so they follow the terminal theme (no true-color hex).
+ble-face auto_complete=fg=8                 # grey inline suggestion (Right or End accepts it)
+ble-face command_builtin=fg=green
+ble-face command_function=fg=green
+ble-face command_alias=fg=green
+ble-face command_file=fg=green
+ble-face command_keyword=fg=blue
+ble-face filename_directory=fg=blue,underline
+ble-face syntax_error=fg=red,underline
+ble-face varname_unset=fg=yellow

@@ -272,9 +272,8 @@ def main() -> int:
         sys.exit("\n".join(problems))
     console.print(f"[green]pinned Substrate {tag}[/] ({new.commit})")
     console.print(
-        "Roll out (eks-quark8s-1): `just substrate-mirror` (copies the pinned images and gVisor tarballs), "
-        "`terraform apply` (substrate_image_tag), `just substrate`, then `just ws-deploy` and `just ws-migrate` for "
-        "the worker image. kind: `just kind-up`."
+        "Roll out on EKS: `just substrate-mirror` (copies the pinned images and gVisor tarballs), "
+        "`terraform apply` (substrate_image_tag), then `just platform`. Any other cluster: `just platform`. kind: `just kind-up`."
     )
     return 0
 

@@ -1,1 +1,0 @@
-../eks-quark8s-1/bedrock_models.tf

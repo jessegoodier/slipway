@@ -1,0 +1,92 @@
+{{- $v := .Values }}
+{{- if $v.ssh.enabled }}
+# workspace-gateway's image run as `workspace-gateway ssh`. A pod that restarts ends the SSH sessions on it. Its own
+# ServiceAccount is on atenet-router's allowlist but holds no Substrate role.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ssh-gateway
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "ssh-gateway") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ssh-gateway
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "ssh-gateway") | nindent 4 }}
+  {{- with $v.ssh.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $v.ssh.service.type }}
+  {{- with $v.ssh.service.loadBalancerClass }}
+  loadBalancerClass: {{ . }}
+  {{- end }}
+  {{- with $v.ssh.service.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges: {{ toJson . }}
+  {{- end }}
+  selector:
+    app: ssh-gateway
+  ports:
+    - { name: ssh, port: {{ $v.ssh.port }}, targetPort: ssh }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ssh-gateway
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "ssh-gateway") | nindent 4 }}
+spec:
+  replicas: {{ $v.ssh.replicas }}
+  selector:
+    matchLabels:
+      app: ssh-gateway
+  template:
+    metadata:
+      labels:
+        {{- include "slipway.labels" (dict "root" . "name" "ssh-gateway") | nindent 8 }}
+    spec:
+      serviceAccountName: ssh-gateway
+      {{- include "slipway.pod" (dict "root" . "name" "ssh-gateway") | nindent 6 }}
+      securityContext:
+        {{- include "slipway.podSecurity" . | nindent 8 }}
+      containers:
+        - name: ssh
+          image: {{ include "slipway.image" (dict "root" . "name" "workspace-gateway") }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          args: [ssh]
+          ports:
+            - { name: ssh, containerPort: 2222 }
+          env:
+            - { name: TEAM, value: {{ $v.team | quote }} }
+            {{- include "slipway.dbEnv" (dict "root" . "login" "ssh") | nindent 12 }}
+            - { name: SSH_ACCESS, value: {{ $v.ssh.mode }} }
+            - { name: ADMIN_GROUPS, value: {{ join "," $v.adminGroups | quote }} }
+            - { name: SSO_STALE_AFTER, value: {{ $v.gateway.ssoStaleAfter | quote }} }
+          startupProbe:
+            tcpSocket: { port: ssh }
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket: { port: ssh }
+          livenessProbe:
+            tcpSocket: { port: ssh }
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 20m, memory: 48Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            {{- include "slipway.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - { name: router-client, mountPath: /var/run/router-client, readOnly: true }
+            - { name: host-key, mountPath: /var/run/ssh-gateway, readOnly: true }
+            {{- include "slipway.dbMount" . | nindent 12 }}
+      volumes:
+        {{- include "slipway.routerVolume" . | nindent 8 }}
+        - name: host-key
+          secret: { secretName: {{ $v.ssh.hostKeySecret }}, defaultMode: 0440 }
+        {{- include "slipway.dbVolume" . | nindent 8 }}
+{{- end }}

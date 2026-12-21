@@ -5,8 +5,7 @@ package main
 //
 // Users can combine:
 //   1. An opt-in GitHub auto-pull (GET /users/<github_login>/keys, strictly using the user's proven GitHub App login).
-//   2. A manual OpenSSH public-key textbox (stored KMS-encrypted in DynamoDB as ssh_keys_ct on USER#<id>, or PRE#<email>
-//      before the workspace is created).
+//   2. A manual OpenSSH public-key textbox (stored sealed; under the email before the workspace is created).
 //
 // Every key line from both sources passes ValidateAuthorizedKeys before storage or injection into the workspace.
 // Inside the workspace, POST /authorized-keys on workspace-pairing atomically overwrites ~/.ssh/authorized_keys as the
@@ -27,15 +26,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/ssh"
+
+	"shared/db"
+	"shared/sealed"
 )
 
 const (
-	sshKeyPurpose     = "ssh-authorized-keys"
 	minRSABits        = 2048
 	maxAuthorizedKeys = 50
 	maxSSHCommentLen  = 200
@@ -170,10 +169,10 @@ func MergeAuthorizedKeys(groups ...[]ValidatedSSHKey) []ValidatedSSHKey {
 	return merged
 }
 
-// --- Storage (KMS-encrypted ssh_keys_ct in users table) ---
+// --- Storage (ssh_keys; the keys typed in are sealed) ---
 
 type sshKeyConfig struct {
-	ManualKeys []string  // plaintext OpenSSH public key lines (decrypted from ssh_keys_ct)
+	ManualKeys []string  // plaintext OpenSSH public key lines
 	ManualFPs  []string  // SHA-256 fingerprints of manual keys
 	GitHubPull bool      // opt-in auto-pull from connected GitHub account
 	GitHubFPs  []string  // SHA-256 fingerprints from last GitHub sync
@@ -192,185 +191,87 @@ type sshKeyStore interface {
 	ClearPreSSHKeys(ctx context.Context, email string) error
 }
 
-type sshDDBAPI interface {
-	GetItem(context.Context, *dynamodb.GetItemInput, ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
-	UpdateItem(context.Context, *dynamodb.UpdateItemInput, ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error)
+type pgSSHKeyStore struct {
+	db  *pgxpool.Pool
+	box *sealed.Box
+	now func() time.Time
 }
 
-type sshKMSAPI interface {
-	Encrypt(context.Context, *kms.EncryptInput, ...func(*kms.Options)) (*kms.EncryptOutput, error)
-	Decrypt(context.Context, *kms.DecryptInput, ...func(*kms.Options)) (*kms.DecryptOutput, error)
+// preSubject is ssh_keys.subject for someone without a workspace yet. A user id has no colon.
+func preSubject(email string) string { return "pre:" + email }
+
+func (a *pgSSHKeyStore) LoadSSHKeys(ctx context.Context, user string) (sshKeyConfig, error) {
+	return a.load(ctx, user)
 }
 
-type awsSSHKeyStore struct {
-	ddb          sshDDBAPI
-	kms          sshKMSAPI
-	table, keyID string
-	now          func() time.Time
+func (a *pgSSHKeyStore) LoadPreSSHKeys(ctx context.Context, email string) (sshKeyConfig, error) {
+	return a.load(ctx, preSubject(email))
 }
 
-func (a *awsSSHKeyStore) seal(ctx context.Context, subject string, keys []string) ([]byte, error) {
-	pt, err := json.Marshal(keys)
+func (a *pgSSHKeyStore) load(ctx context.Context, subject string) (sshKeyConfig, error) {
+	var cfg sshKeyConfig
+	var ct []byte
+	var updated, synced db.Time
+	err := a.db.QueryRow(ctx, `SELECT ciphertext, manual_fingerprints, github_pull, github_fingerprints, total, updated, synced, pending
+		FROM ssh_keys WHERE subject = $1`, subject).Scan(&ct, &cfg.ManualFPs, &cfg.GitHubPull, &cfg.GitHubFPs, &cfg.TotalCount, &updated, &synced, &cfg.Pending)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return sshKeyConfig{}, nil
+	}
 	if err != nil {
-		return nil, err
-	}
-	out, err := a.kms.Encrypt(ctx, &kms.EncryptInput{
-		KeyId:             &a.keyID,
-		Plaintext:         pt,
-		EncryptionContext: map[string]string{"purpose": sshKeyPurpose, "user": subject},
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out.CiphertextBlob, nil
-}
-
-func (a *awsSSHKeyStore) unseal(ctx context.Context, subject string, ct []byte) ([]string, error) {
-	if len(ct) == 0 {
-		return nil, nil
-	}
-	out, err := a.kms.Decrypt(ctx, &kms.DecryptInput{
-		KeyId:             &a.keyID,
-		CiphertextBlob:    ct,
-		EncryptionContext: map[string]string{"purpose": sshKeyPurpose, "user": subject},
-	})
-	if err != nil {
-		return nil, err
-	}
-	var keys []string
-	if err := json.Unmarshal(out.Plaintext, &keys); err != nil {
-		return nil, err
-	}
-	return keys, nil
-}
-
-func (a *awsSSHKeyStore) LoadSSHKeys(ctx context.Context, user string) (sshKeyConfig, error) {
-	return a.load(ctx, "USER#"+user, user)
-}
-
-func (a *awsSSHKeyStore) LoadPreSSHKeys(ctx context.Context, email string) (sshKeyConfig, error) {
-	return a.load(ctx, "PRE#"+email, "pre:"+email)
-}
-
-func (a *awsSSHKeyStore) load(ctx context.Context, pk, subject string) (sshKeyConfig, error) {
-	out, err := a.ddb.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName:      &a.table,
-		Key:            key(pk),
-		ConsistentRead: aws.Bool(true),
-	})
-	if err != nil || out.Item == nil {
 		return sshKeyConfig{}, err
 	}
-	it := out.Item
-	cfg := sshKeyConfig{
-		ManualFPs:  splitCSV(str(it, "ssh_manual_fps")),
-		GitHubPull: boolAttr(it, "ssh_github_pull"),
-		GitHubFPs:  splitCSV(str(it, "ssh_github_fps")),
-		TotalCount: int(num(it, "ssh_keys_count")),
-		Updated:    unix(it, "ssh_keys_updated"),
-		LastSync:   unix(it, "ssh_keys_sync_at"),
-		Pending:    boolAttr(it, "ssh_keys_pending"),
-	}
-	if b, ok := it["ssh_keys_ct"].(*types.AttributeValueMemberB); ok && len(b.Value) > 0 {
-		keys, err := a.unseal(ctx, subject, b.Value)
+	cfg.Updated, cfg.LastSync = updated.Time, synced.Time
+	if len(ct) > 0 {
+		pt, err := a.box.Open(sealed.SSHKeys, subject, ct)
 		if err != nil {
 			return sshKeyConfig{}, err
 		}
-		cfg.ManualKeys = keys
+		if err := json.Unmarshal(pt, &cfg.ManualKeys); err != nil {
+			return sshKeyConfig{}, err
+		}
 	}
 	return cfg, nil
 }
 
-func (a *awsSSHKeyStore) SaveSSHKeys(ctx context.Context, user string, manual []ValidatedSSHKey, githubPull bool, pending bool) error {
-	return a.save(ctx, "USER#"+user, user, manual, githubPull, pending, true)
+func (a *pgSSHKeyStore) SaveSSHKeys(ctx context.Context, user string, manual []ValidatedSSHKey, githubPull bool, pending bool) error {
+	return a.save(ctx, user, manual, githubPull, pending)
 }
 
-func (a *awsSSHKeyStore) SavePreSSHKeys(ctx context.Context, email string, manual []ValidatedSSHKey, githubPull bool) error {
-	return a.save(ctx, "PRE#"+email, "pre:"+email, manual, githubPull, true, false)
+func (a *pgSSHKeyStore) SavePreSSHKeys(ctx context.Context, email string, manual []ValidatedSSHKey, githubPull bool) error {
+	return a.save(ctx, preSubject(email), manual, githubPull, true)
 }
 
-func (a *awsSSHKeyStore) save(ctx context.Context, pk, subject string, manual []ValidatedSSHKey, githubPull, pending, requireEmail bool) error {
-	lines := make([]string, len(manual))
-	fps := make([]string, len(manual))
+func (a *pgSSHKeyStore) save(ctx context.Context, subject string, manual []ValidatedSSHKey, githubPull, pending bool) error {
+	lines, fps := make([]string, len(manual)), make([]string, len(manual))
 	for i, k := range manual {
-		lines[i] = k.Line
-		fps[i] = k.Fingerprint
+		lines[i], fps[i] = k.Line, k.Fingerprint
 	}
-	vals := map[string]types.AttributeValue{
-		":gp":  &types.AttributeValueMemberBOOL{Value: githubPull},
-		":fps": s(strings.Join(fps, ",")),
-		":now": n(a.now().Unix()),
-		":p":   &types.AttributeValueMemberBOOL{Value: pending},
-	}
-	expr := "SET ssh_github_pull = :gp, ssh_manual_fps = :fps, ssh_keys_updated = :now, ssh_keys_pending = :p"
+	var ct []byte // NULL without manual keys
 	if len(lines) > 0 {
-		ct, err := a.seal(ctx, subject, lines)
+		pt, err := json.Marshal(lines)
 		if err != nil {
 			return err
 		}
-		vals[":ct"] = &types.AttributeValueMemberB{Value: ct}
-		expr += ", ssh_keys_ct = :ct"
-	} else {
-		expr += " REMOVE ssh_keys_ct"
+		ct = a.box.Seal(sealed.SSHKeys, subject, pt)
 	}
-	in := &dynamodb.UpdateItemInput{
-		TableName:                 &a.table,
-		Key:                       key(pk),
-		UpdateExpression:          aws.String(expr),
-		ExpressionAttributeValues: vals,
-	}
-	if requireEmail {
-		in.ConditionExpression = aws.String("attribute_exists(email)")
-	}
-	_, err := a.ddb.UpdateItem(ctx, in)
+	_, err := a.db.Exec(ctx, `INSERT INTO ssh_keys (subject, ciphertext, manual_fingerprints, github_pull, updated, pending)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (subject) DO UPDATE SET ciphertext = excluded.ciphertext, manual_fingerprints = excluded.manual_fingerprints,
+			github_pull = excluded.github_pull, updated = excluded.updated, pending = excluded.pending`,
+		subject, ct, fps, githubPull, a.now(), pending)
 	return err
 }
 
-func (a *awsSSHKeyStore) MarkSSHSynced(ctx context.Context, user string, githubFPs []string, total int, at time.Time) error {
-	_, err := a.ddb.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:           &a.table,
-		Key:                 key("USER#" + user),
-		ConditionExpression: aws.String("attribute_exists(email)"),
-		UpdateExpression:    aws.String("SET ssh_github_fps = :gfps, ssh_keys_count = :cnt, ssh_keys_sync_at = :at, ssh_keys_pending = :f"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":gfps": s(strings.Join(githubFPs, ",")),
-			":cnt":  n(int64(total)),
-			":at":   n(at.Unix()),
-			":f":    &types.AttributeValueMemberBOOL{Value: false},
-		},
-	})
+func (a *pgSSHKeyStore) MarkSSHSynced(ctx context.Context, user string, githubFPs []string, total int, at time.Time) error {
+	_, err := a.db.Exec(ctx, `INSERT INTO ssh_keys (subject, github_fingerprints, total, synced) VALUES ($1, coalesce($2, '{}'::text[]), $3, $4)
+		ON CONFLICT (subject) DO UPDATE SET github_fingerprints = excluded.github_fingerprints, total = excluded.total,
+			synced = excluded.synced, pending = false`, user, githubFPs, total, at)
 	return err
 }
 
-func (a *awsSSHKeyStore) ClearPreSSHKeys(ctx context.Context, email string) error {
-	// Expire by removing ciphertext and flags (gateway IAM has UpdateItem, not DeleteItem, on users table).
-	_, err := a.ddb.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:        &a.table,
-		Key:              key("PRE#" + email),
-		UpdateExpression: aws.String("REMOVE ssh_keys_ct, ssh_github_pull, ssh_manual_fps, ssh_keys_pending"),
-	})
+func (a *pgSSHKeyStore) ClearPreSSHKeys(ctx context.Context, email string) error {
+	_, err := a.db.Exec(ctx, `DELETE FROM ssh_keys WHERE subject = $1`, preSubject(email))
 	return err
-}
-
-func boolAttr(item map[string]types.AttributeValue, k string) bool {
-	if v, ok := item[k].(*types.AttributeValueMemberBOOL); ok {
-		return v.Value
-	}
-	return false
-}
-
-func splitCSV(v string) []string {
-	if strings.TrimSpace(v) == "" {
-		return nil
-	}
-	parts := strings.Split(v, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 // --- GitHub public SSH key fetcher ---
@@ -441,7 +342,7 @@ func (g *gateway) saveSSHKeys(w http.ResponseWriter, r *http.Request, email stri
 	if ws, err := g.reg.Lookup(ctx, email); err != nil {
 		g.render(w, email, nil, errText(err, "Looking up your workspace failed. Try again."))
 		return
-	} else if why := g.sshDenied(ctx, ws, storedGroups(groupList(r.Header.Values(g.groupsHeader)), g.admins)); why != "" {
+	} else if why := g.sshDenied(ctx, ws, g.storedGroups(r)); why != "" {
 		g.render(w, email, ws, why)
 		return
 	}
@@ -502,7 +403,7 @@ func (g *gateway) syncSSHKeysNow(w http.ResponseWriter, r *http.Request, email s
 		g.render(w, email, ws, errText(err, "Your workspace is not ready yet."))
 		return
 	}
-	if why := g.sshDenied(ctx, ws, storedGroups(groupList(r.Header.Values(g.groupsHeader)), g.admins)); why != "" {
+	if why := g.sshDenied(ctx, ws, g.storedGroups(r)); why != "" {
 		g.render(w, email, ws, why)
 		return
 	}

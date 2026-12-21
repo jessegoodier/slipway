@@ -50,7 +50,7 @@ func workspacesFixture(t *testing.T) (*gateway, *memRegistry) {
 func TestWorkspacesTable(t *testing.T) {
 	g, _ := workspacesFixture(t)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "template-base.yaml"), []byte("metadata:\n  name: workspace-base-v26\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "template-base.yaml"), []byte("metadata:\n  name: workspace-base-v31000001\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	g.templateDir = dir
@@ -66,7 +66,7 @@ func TestWorkspacesTable(t *testing.T) {
 
 	t.Run("one workspace", func(t *testing.T) {
 		b := settingsGet(g, settingsPath, "joe@example.org", testUsers).Body.String()
-		for _, want := range []string{"Your workspace<", "<b class=\"nw\">Main</b>", "u-joe/workspace", `<span class="mono">v25</span><br><a class="small" href="/quark8s/dashboard/update">update available</a>`,
+		for _, want := range []string{"Your workspace<", "<b class=\"nw\">Main</b>", "acme-u-joe/workspace", `<span class="mono">v25</span><br><a class="small" href="/quark8s/dashboard/update">update available</a>`,
 			`href="/" target="_blank" rel="noopener"`} {
 			if !strings.Contains(b, want) {
 				t.Errorf("lacks %q: %s", want, b)

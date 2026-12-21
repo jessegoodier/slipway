@@ -1,7 +1,7 @@
 package main
 
 // Admin Groups page under /quark8s/admin/groups: every SSO group seen and the people in it, and every person seen
-// (workspace users from USER#<id>, visitors without a workspace from SEEN#<email>) with the groups they were in at
+// (workspace users, and visitors without a workspace) with the groups they were in at
 // their last visit, and the SSH switches per group and per person (ssh_policy.go). The data is the admin dashboard's (admin.go, same cache and ADMIN_GROUPS check).
 
 import (
@@ -12,18 +12,19 @@ import (
 )
 
 type groupsView struct {
-	Generated time.Time
-	Problems  []string
-	People    []adminUser
-	Groups    []groupRow
-	SSHMode   sshMode
-	SSHAdmins adminGroups
+	Generated    time.Time
+	Problems     []string
+	People       []adminUser
+	Groups       []groupRow
+	SSHMode      sshMode
+	SSHAdmins    adminGroups
+	recordsGroup func(string) bool // gateway.recordsGroup
 	// SSHGroupsOff are the groups whose SSH is off.
 	SSHGroupsOff map[string]bool
 }
 
-// SSHSwitchable: only groups quark8s records can be switched.
-func (groupsView) SSHSwitchable(group string) bool { return sshGroupName.MatchString(group) }
+// SSHSwitchable: a switch on a group quark8s doesn't record would silently do nothing.
+func (v groupsView) SSHSwitchable(group string) bool { return group != "" && v.recordsGroup(group) }
 
 // SSHDenied is why a person may not use SSH; "" when they may.
 func (v groupsView) SSHDenied(u adminUser) string {

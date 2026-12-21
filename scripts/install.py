@@ -85,6 +85,14 @@ def check_url(v: str) -> str | None:
     return None if ok else "use https://host or https://host:port, with nothing after it"
 
 
+def check_teams(v: str) -> str | None:
+    ids = v.split(",")
+    ok = len(set(ids)) == len(ids) and all(re.fullmatch(r"[a-z0-9]{1,12}", t) for t in ids)
+    return (
+        None if ok else "use different ids of up to 12 lowercase letters and digits, with commas between them"
+    )
+
+
 def check_pattern(pattern: str, message: str) -> Callable[[str], str | None]:
     return lambda v: None if re.fullmatch(pattern, v) else message
 
@@ -94,7 +102,7 @@ def check_pattern(pattern: str, message: str) -> Callable[[str], str | None]:
 
 def signed_in() -> tuple[str, str]:
     """The identity the running cluster uses, so re-running `install` doesn't sign you in as someone else."""
-    return (shutil.which("kubectl") and kind.current_identity()) or ("", "")
+    return (shutil.which("kubectl") and kind.current_identity(kind.teams()[0])) or ("", "")
 
 
 def default_email() -> str:
@@ -219,10 +227,19 @@ SETTINGS = [
         advanced=True,
     ),
     Setting(
+        "QUARK8S_TEAMS",
+        "Teams to install, each a separate quark8s",
+        lambda: kind.DEFAULT_TEAMS,
+        check_teams,
+        advanced=True,
+    ),
+    Setting(
         "QUARK8S_IMAGES",
-        "Workspace image registry to use instead of building locally",
+        f"Registry of the workspace images, or local to build them (none: {kind.DEFAULT_IMAGES})",
         lambda: "",
-        check_pattern(r"[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+", "use registry/path, lowercase"),
+        check_pattern(
+            r"local|[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+", "use registry/path, lowercase, or local"
+        ),
         optional=True,
         advanced=True,
     ),
@@ -390,7 +407,8 @@ def selftest() -> int:
         "QUARK8S_GITHUB_APP_SLUG": ["", "my-quark8s"],
         "QUARK8S_GITHUB_APP_CLIENT_ID": ["", "Iv23liABC123"],
         "QUARK8S_GITHUB_APP_CLIENT_SECRET": ["", "secret_value_123"],
-        "QUARK8S_IMAGES": ["", "ghcr.io/me/repo", "localhost:5001/x"],
+        "QUARK8S_IMAGES": ["", "local", "ghcr.io/me/repo", "localhost:5001/x"],
+        "QUARK8S_TEAMS": ["dev", "acme,globex"],
         "QUARK8S_PERSONAS": ["quark8s_profile_engineering=engineering", "a=base,b=engineering"],
         "KUBECONFIG": ["", ".kubeconfig", "~/.kube/config"],
     }
@@ -419,6 +437,7 @@ def selftest() -> int:
         "QUARK8S_GITHUB_APP_CLIENT_SECRET": ["has space", "line1\nline2"],
         "QUARK8S_PERSONAS": ["", "a", "a=nope", "a=base,", "a=base b=base"],
         "QUARK8S_IMAGES": ["ghcr.io", "ghcr.io/Me/x", "ghcr.io/me/x:1", "ghcr.io/me/x@sha256:0"],
+        "QUARK8S_TEAMS": ["", "Acme", "a-b", "a,", "a,a", "a" * 13],
         "KUBECONFIG": ["a:b", "a b", "$HOME/x"],
     }
     assert set(good) == set(bad) == set(by_key)

@@ -1,3 +1,9 @@
+variable "enable_ecr" {
+  description = "Keep images in this account's ECR: a mirror of Substrate's, and repositories for your own builds of slipway's. Off: everything is pulled from ghcr.io."
+  type        = bool
+  default     = false
+}
+
 locals {
   # One repo per released image (k8s/substrate/README.md §5); ate-setup pulls <repo>/<name>:<tag>.
   substrate_images = [
@@ -6,7 +12,7 @@ locals {
   ]
 
   # Keep workspace/agents available for existing digest-pinned workspaces.
-  ecr_repos = toset(concat(
+  ecr_repos = !var.enable_ecr ? toset([]) : toset(concat(
     [for n in local.substrate_images : "substrate/${n}"],
     [for n in ["base", "agents", "sre", "frontend-dev", "backend-dev", "sre-ops"] : "workspace/${n}"],
     [for n in ["workspace-gateway", "bedrock-finops-proxy", "github-credential-provider"] : "platform/${n}"],
@@ -24,7 +30,7 @@ resource "aws_ecr_repository" "this" {
 
   image_scanning_configuration { scan_on_push = true }
 
-  # Pinned digests (template-base.yaml, Substrate mirror) must survive; a rebuild would not reproduce them.
+  # Pinned digests (the workspace images, the Substrate mirror) must survive; a rebuild would not reproduce them.
   lifecycle { prevent_destroy = true }
 }
 

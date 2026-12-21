@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	kiroURI     = "ate-secret://github.quark8s.internal/kiro/api-key"
+	kiroURI     = "ate-secret://acme.quark8s.internal/kiro/api-key"
 	testKiroKey = "ksk_synthetic0123456789abcdef"
 )
 
@@ -26,7 +26,7 @@ var kiroHosts = []string{"management.us-east-1.kiro.dev", "runtime.us-east-1.kir
 	"management.eu-central-1.kiro.dev", "runtime.eu-central-1.kiro.dev"}
 
 func realManifests() *ateProvisioner {
-	return &ateProvisioner{templateDir: "../../k8s/workspaces", egressFile: "../../k8s/workspaces/egress-policy.yaml"}
+	return &ateProvisioner{templateDir: testTemplates, egressFile: testTemplates + "/egress-policy.yaml"}
 }
 
 // kiroRules are pol's rules that send the Kiro key.
@@ -45,7 +45,7 @@ func kiroRules(pol *ateapi.EgressPolicy) []*ateapi.EgressRule {
 // The Kiro rule is in a policy only for a user with a saved key, in every persona, and sends the key only to Kiro's
 // commercial-region hosts as "Authorization: Bearer <key>".
 func TestEgressPolicyKiroRules(t *testing.T) {
-	p, ref := realManifests(), actorRef{"u-jane", "workspace"}
+	p, ref := realManifests(), actorRef{"acme-u-jane", "workspace"}
 	for _, persona := range []string{"base", "engineering", "bedrock-users"} {
 		without, err := p.egressPolicy(ref, persona, egressOptions{})
 		if err != nil {
@@ -79,25 +79,19 @@ func TestEgressPolicyKiroRules(t *testing.T) {
 		if len(with.GetRules()) != len(without.GetRules())+1 || !proto.Equal(with.GetRules()[0], without.GetRules()[0]) {
 			t.Errorf("%s: %d rules with, %d without", persona, len(with.GetRules()), len(without.GetRules()))
 		}
-		if m := with.GetMetadata(); m.GetAtespace() != "u-jane" || m.GetName() != actorEgressPolicyName {
+		if m := with.GetMetadata(); m.GetAtespace() != "acme-u-jane" || m.GetName() != actorEgressPolicyName {
 			t.Errorf("%s: metadata %v", persona, m)
 		}
 	}
-	// A missing rules file fails the policy instead of leaving the key out silently, and hasKiroRules reports it.
-	if !p.hasKiroRules() {
-		t.Error("hasKiroRules false with real manifests")
-	}
+	// A missing rules file fails the policy instead of leaving the key out silently.
 	p.egressFile = t.TempDir() + "/egress-policy.yaml"
-	if p.hasKiroRules() {
-		t.Error("hasKiroRules true without rules file")
-	}
 	if _, err := p.egressPolicy(ref, "base", egressOptions{KiroAPIKey: true}); err == nil {
 		t.Error("policy built without its files")
 	}
 }
 
 func TestPutEgressPolicy(t *testing.T) {
-	ref := actorRef{"u-jane", "workspace"}
+	ref := actorRef{"acme-u-jane", "workspace"}
 	newProv := func(fc *fakeControl) *ateProvisioner {
 		p := realManifests()
 		p.control = func() (ateapi.ControlClient, func(), error) { return fc, func() {}, nil }
@@ -108,7 +102,7 @@ func TestPutEgressPolicy(t *testing.T) {
 	if err := newProv(fc).EgressPolicy(context.Background(), ref, "engineering", egressOptions{KiroAPIKey: true}); err != nil {
 		t.Fatal(err)
 	}
-	if len(kiroRules(fc.pol)) != 1 || !slices.Contains(fc.calls, "egress:u-jane/workspace") {
+	if len(kiroRules(fc.pol)) != 1 || !slices.Contains(fc.calls, "egress:acme-u-jane/workspace") {
 		t.Fatalf("create: %v %v", fc.calls, fc.pol)
 	}
 	// An existing one is replaced in place, through a concurrent write, with its uid and version.
@@ -119,7 +113,7 @@ func TestPutEgressPolicy(t *testing.T) {
 	if len(kiroRules(fc.pol)) != 0 || fc.pol.GetMetadata().GetUid() != "uid-1" {
 		t.Fatalf("update: %v %v", fc.calls, fc.pol)
 	}
-	if got := strings.Join(fc.calls, " "); got != "get-egress update-egress:u-jane/workspace get-egress update-egress:u-jane/workspace" {
+	if got := strings.Join(fc.calls, " "); got != "get-egress update-egress:acme-u-jane/workspace get-egress update-egress:acme-u-jane/workspace" {
 		t.Fatalf("calls %q", got)
 	}
 	// Conflicts every time: gives up with the error.
@@ -157,7 +151,7 @@ func TestPutEgressPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(kiroRules(fc.pol)) != 1 || !slices.Contains(fc.calls, "update-egress:u-jane/workspace") {
+	if len(kiroRules(fc.pol)) != 1 || !slices.Contains(fc.calls, "update-egress:acme-u-jane/workspace") {
 		t.Fatalf("re-provision: %v", fc.calls)
 	}
 }
@@ -219,7 +213,7 @@ func TestKiroKeyForm(t *testing.T) {
 	if strings.Contains(w.Body.String(), testKiroKey) {
 		t.Fatal("key echoed back")
 	}
-	want := []string{"u-jane-doe/workspace engineering kiro=true", "u-jane-doe/tester engineering kiro=true"}
+	want := []string{"acme-u-jane-doe/workspace engineering kiro=true", "acme-u-jane-doe/tester engineering kiro=true"}
 	if !slices.Equal(prov.egress, want) {
 		t.Fatalf("egress %v, want %v", prov.egress, want)
 	}
@@ -237,7 +231,7 @@ func TestKiroKeyForm(t *testing.T) {
 	if w := kiroForm(g, email, origin, url.Values{"remove": {"1"}}); !strings.Contains(w.Body.String(), "Removed.") || len(st.keys) != 0 {
 		t.Fatalf("remove: %v %s", st.keys, w.Body)
 	}
-	if want := []string{"u-jane-doe/workspace engineering kiro=false", "u-jane-doe/tester engineering kiro=false"}; !slices.Equal(prov.egress, want) {
+	if want := []string{"acme-u-jane-doe/workspace engineering kiro=false", "acme-u-jane-doe/tester engineering kiro=false"}; !slices.Equal(prov.egress, want) {
 		t.Fatalf("egress %v, want %v", prov.egress, want)
 	}
 
@@ -277,8 +271,8 @@ func TestProvisionUsesOwnerKiroKey(t *testing.T) {
 	}
 	prov := &fakeProv{}
 	g := newGateway("X-Forwarded-Email", newMemRegistry(nil), prov, 8080, &routerDialer{})
-	g.provision("jane.doe@example.org", &workspace{User: "jane-doe", Ref: actorRef{"u-jane-doe", actorName}, KiroKeySaved: time.Unix(1, 0)})
-	g.provisionExtra(&workspace{User: "jane-doe", Email: "jane.doe@example.org"}, &workspace{User: "jane-doe", Name: "x", Ref: actorRef{"u-jane-doe", "x"}})
+	g.provision("jane.doe@example.org", &workspace{User: "jane-doe", Ref: actorRef{"acme-u-jane-doe", actorName}, KiroKeySaved: time.Unix(1, 0)})
+	g.provisionExtra(&workspace{User: "jane-doe", Email: "jane.doe@example.org"}, &workspace{User: "jane-doe", Name: "x", Ref: actorRef{"acme-u-jane-doe", "x"}})
 	if want := []egressOptions{{KiroAPIKey: true}, {}}; !slices.Equal(prov.provOpts, want) {
 		t.Fatalf("provision options %v, want %v", prov.provOpts, want)
 	}

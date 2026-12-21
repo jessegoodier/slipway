@@ -1,13 +1,14 @@
 package main
 
-// Personas and admins. A persona is an ActorTemplate (k8s/workspaces/template-<persona>.yaml, protojson as YAML, in
-// WORKSPACE_TEMPLATE_DIR) that a new workspace is provisioned from; "base" is template-base.yaml. The persona is
-// stored on USER#<id> (persona) when the workspace is claimed. A user gets their team's persona (PERSONA_GROUPS, by
+// Personas and admins. A persona is an ActorTemplate (template-<persona>.yaml, protojson as YAML, in
+// WORKSPACE_TEMPLATE_DIR, which the chart renders from files/workspaces/template.yaml) that a new workspace is provisioned from. The persona is
+// stored with the workspace when the workspace is claimed. A user gets their team's persona (PERSONA_GROUPS, by
 // SSO group), else DEFAULT_PERSONA; only an admin may pick another. Changing the persona of an existing workspace is
 // a template migration (`scripts/workspace.py migrate --assign`), not something create does. BEDROCK_GROUPS grants Bedrock separately.
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -198,13 +199,29 @@ func groupList(headers []string) string {
 	return strings.Join(gs, ",")
 }
 
-// storedGroups records the quark8s groups and configured admin groups. SSH uses these to check admin
-// membership between browser visits without storing unrelated SSO groups.
-func storedGroups(list string, admins adminGroups) string {
+// recordsGroup says whether quark8s stores that someone is in an SSO group: one its settings name, or one called quark8s_*.
+// A person's other groups are none of its business. The Groups page shows the stored ones, and SSH's checks between browser
+// visits (ssh_policy.go) use them, so a group that isn't stored can't be switched either.
+func (g *gateway) recordsGroup(group string) bool {
+	for _, named := range []adminGroups{
+		g.signIn,        // who may sign in
+		g.admins,        // who is an admin
+		g.multi,         // who may use extra workspaces
+		g.bedrockGroups, // who may use Bedrock
+	} {
+		if named[group] {
+			return true
+		}
+	}
+	return len(g.teams.teamGroups(group)) > 0 || strings.HasPrefix(group, "quark8s_")
+}
+
+// storedGroups is the request's SSO groups that quark8s records, comma-joined.
+func (g *gateway) storedGroups(r *http.Request) string {
 	var out []string
-	for _, g := range strings.Split(list, ",") {
-		if strings.HasPrefix(g, "quark8s_") || admins[g] {
-			out = append(out, g)
+	for _, group := range strings.Split(groupList(r.Header.Values(g.groupsHeader)), ",") {
+		if group != "" && g.recordsGroup(group) {
+			out = append(out, group)
 		}
 	}
 	return strings.Join(out, ",")

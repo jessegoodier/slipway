@@ -1,9 +1,0 @@
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: workspace-gateway
-spec:
-  minAvailable: 1 # node drains/upgrades never take both replicas at once
-  selector:
-    matchLabels:
-      app: workspace-gateway

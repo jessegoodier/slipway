@@ -2,9 +2,8 @@
 # IN (only atenet-router); this limits what the worker pod itself may dial OUT, so a gVisor escape lands in a pod that
 # can reach nothing but the two things a worker needs:
 #   1. atenet-egress (ate-system, :443): every actor TCP connection leaves through atunnel to the egress gateway,
-#      which enforces the per-actor EgressPolicy (k8s/workspaces/egress-policy.yaml). The worker has no other way out.
-#   2. The kube API ClusterIP (:443): ateworker watches ClusterTrustBundles. vpc-cni matches the ClusterIP itself; the
-#      control-plane endpoint IPs stay blocked.
+#      which enforces the per-actor EgressPolicy (charts/slipway/files/workspaces/egress-policy.yaml). The worker has no other way out.
+#   2. The Kubernetes API: ateworker watches ClusterTrustBundles.
 # Selects every pool (ate.dev/worker-pool exists), as Substrate's atenet-egress ingress rule does.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -28,6 +27,6 @@ spec:
         - { port: 443, protocol: TCP }
     - to:
         - ipBlock:
-            cidr: 172.20.0.1/32 # kubernetes.default ClusterIP (Service CIDR 172.20.0.0/16)
+            cidr: KUBE_API
       ports:
         - { port: 443, protocol: TCP }

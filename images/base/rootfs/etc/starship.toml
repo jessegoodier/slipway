@@ -1,4 +1,4 @@
-# Workspace starship prompt (zsh; STARSHIP_CONFIG set by /etc/zsh/workspace.zsh). A user's
+# Workspace starship prompt (bash; STARSHIP_CONFIG set by /etc/bash/workspace.bash). A user's
 # ~/.config/starship.toml replaces this file. Docs: https://starship.rs/config/
 #
 #   <workspace label> <path> <git branch> <git state/status> <duration>

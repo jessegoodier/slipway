@@ -21,3 +21,7 @@ services/workspace-gateway/workspace-gateway
 .kubeconfig
 .todo.md
 temp/
+
+# This installation's settings (docs/install.md)
+/platform.yaml
+/teams/

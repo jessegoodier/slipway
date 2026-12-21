@@ -105,8 +105,8 @@ func forwardedPort(line string) int {
 	return int(p)
 }
 
-func (b *bridge) forward(ctx context.Context, cluster string) error {
-	cmd := exec.CommandContext(ctx, "kubectl", "--context", cluster, "-n", "oauth2-proxy", "port-forward", "--address=127.0.0.1", "svc/dev-sso", ":8080") //nolint:gosec // local kind helper invoking kubectl with CLI --context flag
+func (b *bridge) forward(ctx context.Context, cluster, namespace string) error {
+	cmd := exec.CommandContext(ctx, "kubectl", "--context", cluster, "-n", namespace, "port-forward", "--address=127.0.0.1", "svc/dev-sso", ":8080") //nolint:gosec // local kind helper invoking kubectl with its CLI flags
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -130,6 +130,7 @@ func main() {
 	addresses := flag.String("addresses", "localhost", "localhost or 0.0.0.0,::")
 	port := flag.Int("port", 8080, "browser port")
 	cluster := flag.String("context", "kind-quark8s", "kubectl context")
+	namespace := flag.String("namespace", "slipway-dev", "the team's namespace")
 	flag.Parse()
 	// dev-sso has no login. Only the explicit all-interfaces option may expose it.
 	var hosts []string
@@ -164,7 +165,7 @@ func main() {
 		}()
 	}
 	for ctx.Err() == nil {
-		if err := b.forward(ctx, *cluster); err != nil && ctx.Err() == nil {
+		if err := b.forward(ctx, *cluster, *namespace); err != nil && ctx.Err() == nil {
 			log.Printf("Waiting for dev-sso: %v", err)
 		}
 		select {

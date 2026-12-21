@@ -1,19 +1,32 @@
-# Agent Substrate on EKS
+# Agent Substrate
 
-How [Agent Substrate](https://github.com/agent-substrate/substrate) (gVisor), at the release pinned in [`release.json`](release.json), is installed and wired into AWS on EKS 1.37. Reproduce with `just substrate` (RDS bootstrap + install) and `just substrate-demo`. Third-party provenance and licensing are documented in [VENDORED.md](VENDORED.md).
+How [Agent Substrate](https://github.com/agent-substrate/substrate) (gVisor), at the release pinned in
+[`release.json`](release.json), is installed. `just platform` does it on any cluster from `platform.yaml`
+([install.md](../../docs/install.md)), and `just kind-up` uses upstream's kind profile. Third-party provenance and licensing are
+documented in [VENDORED.md](VENDORED.md).
 
-## Pins and AWS support
+| Profile | Used by | Storage credentials | Database |
+| --- | --- | --- | --- |
+| [`overlay/s3/`](overlay/s3/) | `installer: s3`, the default | A Secret in `ate-system` | Bundled PostgreSQL |
+| [`overlay/aws/`](overlay/aws/) | `installer: aws`, EKS from `infra/terraform` | EKS Pod Identity | RDS, or bundled |
+| Upstream's `kind` | `scripts/kind.py` | rustfs, bundled | Bundled PostgreSQL |
+
+Both overlays go in through the same patch, [`ate-setup-aws.patch`](patches/ate-setup-aws.patch), which gives ate-setup a profile
+that isn't GKE. Every team in `platform.yaml` becomes a router client, a credential provider and a global owner
+(`scripts/slipway_platform.py`).
+
+## Pins
 
 - **Substrate release**: [`release.json`](release.json) pins the tag (now `v1.0.1`), the commit it dereferences to, the
   sha256 digest of each released image index, the gVisor tarballs and the sha256 of every upstream file we vendor.
   Every script reads it (`scripts/substrate_release.py`): clones are checked out at the commit and refused if `HEAD` is
-  anything else, `mirror_substrate.py` copies only the pinned digests, and `install_substrate.py` / `kind.py` fail if any
+  anything else, `mirror_substrate.py` copies only the pinned digests, and `install_substrate.py`, `slipway_platform.py` and `kind.py` fail if any
   Substrate image running in `ate-system` is not a pinned digest (ate-setup resolves tags itself). `pre-commit` runs
-  `scripts/substrate-bump.py --verify`, which checks the worker pools, the Terraform tag and the vendored files agree.
+  `scripts/substrate-bump.py --verify`, which checks the Terraform tag and the vendored files agree.
 - **Bumping**: `scripts/substrate-bump.py` pins the newest stable release at least 7 days old (the
   `update-substrate` workflow opens the PR weekly). It stops if a vendored file changed upstream or the AWS patch no longer
-  applies. Roll out with `just substrate-mirror`, `terraform apply` (the `substrate_image_tag` default), `just substrate`,
-  then `just ws-deploy` / `just ws-migrate` for the worker image. Why v1.0.1: atenet-egress now refuses to dial loopback,
+  applies. Roll out with `just platform` on each cluster, which also moves the workers to the new image. On EKS run
+  `just substrate-mirror` and `terraform apply` (the `substrate_image_tag` default) first. Why v1.0.1: atenet-egress now refuses to dial loopback,
   link-local and metadata addresses after DNS resolution (upstream #3881), plus Go and compress CVE fixes. Our only `*`
   rule is TLS passthrough (raw TLS bytes, so Envoy's plain-HTTP admin port wasn't usefully reachable through it) and our
   egress NetworkPolicy already blocks IMDS, but NetworkPolicy can't filter the egress pod's own loopback, so this closes
@@ -21,13 +34,13 @@ How [Agent Substrate](https://github.com/agent-substrate/substrate) (gVisor), at
 - **AWS installer patch**: [`patches/ate-setup-aws.patch`](patches/ate-setup-aws.patch) adds `--aws` / `ATE_INSTALL_AWS` to `cmd/ate-setup`, selects `manifests/ate-install/aws`, skips the GCP transfer service account check, and wires AWS paths for single-component redeploys (`ate-api-server`, `atelet`, OTEL config).
 - **AWS kustomize overlay**: [`overlay/aws/`](overlay/aws/) configures S3 on the `objectstore-plugin` sidecars, EKS AL2023 credential-provider hostPaths (`/etc/eks/image-credential-provider`), drops GKE-only `PodMonitoring`, disables OTLP trace export until a collector is deployed, and drops IRSA annotations in favor of EKS Pod Identity.
 
-`scripts/install_substrate.py` clones the pinned commit, applies the patch, copies `overlay/aws/` into the checkout, runs `go run ./cmd/ate-setup --aws --no-dev-env deploy ate-system --sandbox-classes=gvisor`, and patches the `gvisor` `SandboxConfig` to pull assets from the S3 mirror.
+On AWS, `scripts/install_substrate.py` clones the pinned commit, applies the patch, copies `overlay/aws/` into the checkout, runs `go run ./cmd/ate-setup --aws --no-dev-env deploy ate-system --sandbox-classes=gvisor`, and patches the `gvisor` `SandboxConfig` to pull assets from the S3 mirror.
 
-## Kubernetes prerequisites (EKS 1.37)
+## Kubernetes prerequisites
 
-Substrate's `podcertcontroller` requires both `PodCertificateRequest` and `ClusterTrustBundle` (`certificates.k8s.io/v1` or `v1beta1`), and kubelet must support projected `podCertificate` and `clusterTrustBundle` volumes (GA in Kubernetes 1.37). Verify on a new cluster with `just verify-k8s-apis`.
+Substrate's `podcertcontroller` requires both `PodCertificateRequest` and `ClusterTrustBundle` (`certificates.k8s.io/v1` or `v1beta1`), and kubelet must support projected `podCertificate` and `clusterTrustBundle` volumes (GA in Kubernetes 1.37). `just preflight` checks a new cluster.
 
-Other cluster prerequisites (configured in `infra/terraform/envs/eks-quark8s-1/`):
+On EKS also (configured in `infra/terraform/envs/eks-quark8s-1/`):
 
 - `vpc-cni` with `enableNetworkPolicy: "true"`
 - `eks-pod-identity-agent` add-on
@@ -53,13 +66,13 @@ Two service accounts in `ate-system` receive AWS credentials via `aws_eks_pod_id
 - **Snapshots**: `SNAPSHOT_LOCATION=s3://<snapshot-bucket>/snapshots/`, SSE-KMS, versioning enabled with lifecycle expiration of noncurrent versions and incomplete multipart uploads, TLS-only bucket policy, reached via an S3 gateway VPC endpoint.
 - **Assets (gVisor mirror)**: separate read-only bucket holding sha256-verified `gvisor.tar.zstd` release tarballs so actor cold starts do not depend on `storage.googleapis.com`.
 
-### ECR repositories
+### ECR repositories (`enable_ecr`)
 
-`scripts/mirror_substrate.py` (`just substrate-mirror`) copies the 11 released multi-arch images from `ghcr.io/agent-substrate/substrate/<name>:<tag>` to `<acct>.dkr.ecr.<region>.amazonaws.com/substrate/<name>:<tag>`, refusing any whose source digest is not the pinned one (`ate-idp-server`, `ateapi`, `atecontroller`, `atelet`, `atenet`, `ateworker-gvisor`, `ateworker-microvm`, `kubernetes-secrets`, `objectstore-plugin`, `podcertcontroller`, `envoy-dataplane`). `ate-setup` resolves each tag to a digest at install time.
+By default Substrate's images come from `ghcr.io`. With `enable_ecr`, `scripts/mirror_substrate.py` (`just substrate-mirror`) copies the 11 released multi-arch images from `ghcr.io/agent-substrate/substrate/<name>:<tag>` to `<acct>.dkr.ecr.<region>.amazonaws.com/substrate/<name>:<tag>`, refusing any whose source digest is not the pinned one (`ate-idp-server`, `ateapi`, `atecontroller`, `atelet`, `atenet`, `ateworker-gvisor`, `ateworker-microvm`, `kubernetes-secrets`, `objectstore-plugin`, `podcertcontroller`, `envoy-dataplane`). `ate-setup` resolves each tag to a digest at install time.
 
 ### RDS PostgreSQL
 
-Substrate uses an external PostgreSQL 17 instance with TLS (`sslmode=verify-full&sslrootcert=/run/postgres-server-ca/server-ca.pem`) and two separate logins (`substrate_owner` and `substrate_readwrite`).
+With `substrate_database = "rds"` (the default), Substrate uses an external PostgreSQL 17 instance with TLS (`sslmode=verify-full&sslrootcert=/run/postgres-server-ca/server-ca.pem`) and two separate logins (`substrate_owner` and `substrate_readwrite`).
 
 `scripts/bootstrap_substrate_db.py` runs [`vendor/v1.0.0/pkg/postgressetup/setup.sql`](vendor/v1.0.0/pkg/postgressetup/setup.sql) from inside the cluster with `psql --single-transaction` (pre-creating `substrate_owner` with `GRANT ... WITH SET TRUE` for RDS's non-superuser `rds_superuser` master role) and verifies both logins over `verify-full`.
 

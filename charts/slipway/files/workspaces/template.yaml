@@ -1,0 +1,57 @@
+# Every persona's workspace ActorTemplate (a Substrate API record in protojson form, not a CRD). The chart renders one
+# template-<persona>.yaml per workspaces.personas entry from it (templates/_workspaces.tpl): it fills in the CAPITALS and
+# names the template workspace-<persona>-v<image version><checksum of the result>. Templates are immutable in Substrate, so
+# any change here or to an image gives a new name, which the dashboard offers as an update and `just team-migrate` applies.
+#
+# Notes:
+#   * workspace-gateway sets metadata.atespace to the user's atespace (<team>-u-<id>).
+#   * Golden snapshot DISABLED: `quarkd serve` keeps its state (database, workspace settings) in ~/.quark on the
+#     durable home, and the entrypoint seeds user config on first boot. A golden snapshot would share one snapshot of
+#     that boot state between every actor of the template. Each actor cold-boots once.
+#   * Runs as uid 1000 (`dev`): there is no runAsUser field; atelet uses the image's USER 1000:1000.
+#   * /home/dev is a durableDir. Substrate has NO size limit on durableDirs (upstream #3602); atelet creates the dir mode 0777.
+#   * Volumes and mounts must stay the same across versions and personas, or an actor can't be moved between them.
+metadata:
+  atespace: ATESPACE
+  name: TEMPLATE_NAME
+workerSelector:
+  matchLabels:
+    workload: workspace
+containers:
+- name: workspace
+  image: WORKSPACE_IMAGE
+  # Image ENTRYPOINT: workspace-entrypoint -> workspace-web on :8080 (selected orchestrator and VSCodium)
+  wakeupProbe:
+    httpGet:
+      path: /
+      port: 8080
+    # Cold boot in gVisor (sqlite migrations, quark startup); the default 30 s is tight.
+    timeoutSeconds: 120
+  volumeMounts:
+  - name: home
+    mountPath: /home/dev
+  - name: system-info
+    # The image's TRUST_BUNDLE_PATH (SSL_CERT_FILE, NODE_EXTRA_CA_CERTS, GIT_SSL_CAINFO, ...) is
+    # /run/ate/egress-trust-bundle/trust-bundle.pem.
+    mountPath: /run/ate/egress-trust-bundle
+resources:
+  limits:
+    cpuMillicores: CPU_MILLICORES
+    memoryBytes: MEMORY_BYTES
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+  goldenSnapshotConfig:
+    mode: GOLDEN_SNAPSHOT_MODE_DISABLED
+volumes:
+- name: home
+  durableDir: {}
+- name: system-info
+  systemInfo:
+    dataSources:
+    # One PEM with the egress gateway's MITM CA and Substrate's public roots (Mozilla, as shipped on Debian),
+    # so it works as the whole trust store for https (MITM) and tls_passthrough rules alike.
+    - trustBundle:
+        names:
+        - egress-mitm.ate.dev
+        - system-roots.ate.dev
+        path: trust-bundle.pem

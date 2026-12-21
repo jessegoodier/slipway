@@ -11,11 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 )
-
-const appSecretCacheTTL = 30 * time.Second
 
 // appSecret is the subset of the GitHub App configuration this service needs to refresh user tokens.
 type appSecret struct {
@@ -27,7 +24,7 @@ type appSecretStore interface {
 	LoadAppSecret(ctx context.Context) (*appSecret, error)
 }
 
-// dynamicAppSecret resolves the GitHub App OAuth client from META#github-app in DynamoDB first (written by
+// dynamicAppSecret resolves the GitHub App OAuth client from the database first (written by
 // workspace-gateway's /quark8s/admin/github), falling back to GITHUB_APP_SECRET_DIR (flat Kubernetes Secret keys:
 // client-secret, client-id) plus optional GITHUB_APP_CLIENT_ID env var. Missing config is not fatal at startup;
 // refreshes pick up new credentials automatically.
@@ -35,11 +32,6 @@ type dynamicAppSecret struct {
 	store     appSecretStore
 	secretDir string
 	envCID    string
-	now       func() time.Time
-
-	mu          sync.Mutex
-	ddbLoadedAt time.Time
-	ddbSecret   *appSecret
 }
 
 func newDynamicAppSecret(store appSecretStore, secretDir string) *dynamicAppSecret {
@@ -47,12 +39,11 @@ func newDynamicAppSecret(store appSecretStore, secretDir string) *dynamicAppSecr
 		store:     store,
 		secretDir: secretDir,
 		envCID:    strings.TrimSpace(os.Getenv("GITHUB_APP_CLIENT_ID")),
-		now:       time.Now,
 	}
 }
 
 func (d *dynamicAppSecret) Current(ctx context.Context) (appSecret, error) {
-	if s, err := d.fromDDB(ctx); err != nil {
+	if s, err := d.store.LoadAppSecret(ctx); err != nil {
 		return appSecret{}, err
 	} else if s != nil {
 		return *s, nil
@@ -63,38 +54,6 @@ func (d *dynamicAppSecret) Current(ctx context.Context) (appSecret, error) {
 		return *s, nil
 	}
 	return appSecret{}, errors.New("github app is not configured")
-}
-
-func (d *dynamicAppSecret) fromDDB(ctx context.Context) (*appSecret, error) {
-	if d.store == nil {
-		return nil, nil
-	}
-	d.mu.Lock()
-	if !d.ddbLoadedAt.IsZero() && d.now().Sub(d.ddbLoadedAt) < appSecretCacheTTL {
-		var out *appSecret
-		if d.ddbSecret != nil {
-			s := *d.ddbSecret
-			out = &s
-		}
-		d.mu.Unlock()
-		return out, nil
-	}
-	d.mu.Unlock()
-
-	s, err := d.store.LoadAppSecret(ctx)
-	if err != nil {
-		return nil, err
-	}
-	d.mu.Lock()
-	d.ddbLoadedAt = d.now()
-	if s != nil {
-		cp := *s
-		d.ddbSecret = &cp
-	} else {
-		d.ddbSecret = nil
-	}
-	d.mu.Unlock()
-	return s, nil
 }
 
 func readKeyFile(dir, name string) (string, error) {

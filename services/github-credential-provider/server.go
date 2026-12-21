@@ -12,41 +12,27 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github-credential-provider/credprovider"
+
+	"shared/sealed"
+	"shared/team"
 )
 
-// providerName is the host of the ate-secret:// URIs this provider serves and the `name` in atenet-egress's
-// --credential-provider (scripts/install_substrate.py).
-const providerName = "github.quark8s.internal"
-
-// Credential URIs (k8s/workspaces/egress-policy.yaml). The URI never names a user: the user always comes from the
-// actor SPIFFE ID the egress gateway verified, so an actor can only ever get its own user's token.
+// Credential paths: the ate-secret:// URIs in the chart's egress rules are https-like, with the team's host
+// (team.CredentialHost) and one of these. A URI never names a user: the user always comes from the actor SPIFFE ID the
+// egress gateway verified, so an actor can only ever get its own user's credentials.
 const (
-	uriGitBasic = "ate-secret://" + providerName + "/user-token/git-basic" // github.com, policy prefix "Basic "
-	uriAPI      = "ate-secret://" + providerName + "/user-token/api"       // api.github.com, policy prefix "token "
-	// The user's Bob API key (workspace-gateway bob.go), api.us-east.bob.ibm.com, policy prefix "apikey ".
-	// Served here, not by a provider of its own, so atenet-egress keeps a single --credential-provider.
-	uriBob = "ate-secret://" + providerName + "/bob/api-key"
-	// The user's Kiro API key (workspace-gateway kiro.go), Kiro's hosts in k8s/workspaces/egress-rules-kiro-api-key.yaml,
-	// policy prefix "Bearer ". Only users who saved one have that rule.
-	uriKiro = "ate-secret://" + providerName + "/kiro/api-key"
-	// The user's OpenRouter API key (workspace-gateway openrouter.go), OpenRouter's hosts in
-	// k8s/workspaces/egress-rules-openrouter.yaml, policy prefix "Bearer ". Only users who saved one have that rule.
-	uriOpenRouter = "ate-secret://" + providerName + "/openrouter/api-key"
-	// The user's Anthropic API key (workspace-gateway anthropic.go), api.anthropic.com in
-	// k8s/workspaces/egress-rules-anthropic.yaml, x-api-key header (no prefix). Only users who saved one have that rule.
-	uriAnthropic = "ate-secret://" + providerName + "/anthropic/api-key"
-	// The user's OpenAI API key (workspace-gateway openai.go), api.openai.com in
-	// k8s/workspaces/egress-rules-openai.yaml, policy prefix "Bearer ". Only users who saved one have that rule.
-	uriOpenAI = "ate-secret://" + providerName + "/openai/api-key"
+	pathGitBasic = "/user-token/git-basic" // github.com, policy prefix "Basic "
+	pathAPI      = "/user-token/api"       // api.github.com, policy prefix "token "
 )
 
-// apiKeyURIs are the per-user API keys served, by URI: returned as saved, the policy adds the prefix.
-var apiKeyURIs = map[string]apiKeyKind{
-	uriBob:        bobAPIKey,
-	uriKiro:       kiroAPIKey,
-	uriOpenRouter: openrouterAPIKey,
-	uriAnthropic:  anthropicAPIKey,
-	uriOpenAI:     openaiAPIKey,
+// apiKeyPaths are the per-user API keys served, returned as saved: the policy adds the prefix. Only users who saved a
+// key have its rule (workspace-gateway provision.go egressPolicy), except Bob's, which everyone has.
+var apiKeyPaths = map[string]string{
+	"/bob/api-key":        sealed.BobKey,
+	"/kiro/api-key":       sealed.KiroKey,
+	"/openrouter/api-key": sealed.OpenRouterKey,
+	"/anthropic/api-key":  sealed.AnthropicKey,
+	"/openai/api-key":     sealed.OpenAIKey,
 }
 
 // actorTrustDomain is Substrate's resources.ActorSPIFFETrustDomain: spiffe://substrate-actor.local/actor/<atespace>/<name>.
@@ -54,21 +40,24 @@ const actorTrustDomain = "substrate-actor.local"
 
 type server struct {
 	credprovider.UnimplementedCredentialProviderServer
+	team   team.ID
 	tokens accessTokens
 	keys   apiKeys
 }
 
 type apiKeys interface {
-	APIKey(ctx context.Context, user string, kind apiKeyKind) (string, error) // errNoAPIKey: none saved
+	APIKey(ctx context.Context, user, kind string) (string, error) // errNoAPIKey: none saved
 }
 
 type accessTokens interface {
 	Access(ctx context.Context, user string) (string, error)
 }
 
-// userFromActorSPIFFEID maps an actor to its user the same way bedrock-finops-proxy does: atespace u-<id> -> <id>.
-func userFromActorSPIFFEID(id string) (string, error) {
-	u, err := url.Parse(id)
+// userFromActor maps the actor the egress gateway verified to one of this team's users. atenet-egress is shared by every
+// team on the cluster and asks the provider a URI names, whoever's actor it is for, so this check is what keeps one
+// team's credentials from another team's workspace.
+func (s *server) userFromActor(spiffeID string) (string, error) {
+	u, err := url.Parse(spiffeID)
 	if err != nil || u.Scheme != "spiffe" || u.Host != actorTrustDomain {
 		return "", errors.New("not an actor SPIFFE ID")
 	}
@@ -76,26 +65,34 @@ func userFromActorSPIFFEID(id string) (string, error) {
 	if len(parts) != 3 || parts[0] != "actor" || parts[2] == "" {
 		return "", errors.New("not an actor SPIFFE ID")
 	}
-	user, ok := strings.CutPrefix(parts[1], "u-")
-	if !ok || !dnsLabel.MatchString(parts[1]) || user == "" {
-		return "", errors.New("actor is not in a user atespace (u-<id>)")
+	user, ok := s.team.UserOf(parts[1])
+	if !ok {
+		return "", errors.New("actor is not in one of this team's user atespaces")
 	}
 	return user, nil
 }
 
+// credentialPath is the path of a URI addressed to this team's provider.
+func (s *server) credentialPath(uri string) (string, bool) {
+	return strings.CutPrefix(uri, "ate-secret://"+s.team.CredentialHost())
+}
+
 func (s *server) FetchSecret(ctx context.Context, req *credprovider.FetchSecretRequest) (*credprovider.FetchSecretResponse, error) {
-	user, err := userFromActorSPIFFEID(req.GetActorSpiffeId())
+	user, err := s.userFromActor(req.GetActorSpiffeId())
 	if err != nil {
 		slog.Warn("fetch denied", "actor", req.GetActorSpiffeId(), "err", err)
 		return nil, status.Error(codes.PermissionDenied, err.Error())
 	}
 	uri := req.GetUri()
+	path, ours := s.credentialPath(uri)
+	kind, isKey := apiKeyPaths[path]
 	var tok string
-	if kind, ok := apiKeyURIs[uri]; ok {
+	switch {
+	case ours && isKey:
 		tok, err = s.keys.APIKey(ctx, user, kind)
-	} else if uri == uriGitBasic || uri == uriAPI {
+	case ours && (path == pathGitBasic || path == pathAPI):
 		tok, err = s.tokens.Access(ctx, user)
-	} else {
+	default:
 		slog.Warn("fetch denied: unknown uri", "user", user, "uri", uri)
 		return nil, status.Error(codes.NotFound, "unknown credential URI")
 	}
@@ -108,7 +105,7 @@ func (s *server) FetchSecret(ctx context.Context, req *credprovider.FetchSecretR
 		return nil, status.Error(codes.Unavailable, "token unavailable") // egress answers 503 (retryable)
 	}
 	slog.Debug("fetch", "user", user, "uri", uri)
-	if uri == uriGitBasic {
+	if path == pathGitBasic {
 		// git sends HTTP Basic; GitHub takes the user token as the password with any username.
 		tok = base64.StdEncoding.EncodeToString([]byte("x-access-token:" + tok))
 	}

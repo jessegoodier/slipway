@@ -14,6 +14,11 @@ locals {
     http_tokens                 = "required"
     http_put_response_hop_limit = 1
   }
+
+  # Public EKS API endpoint is off unless api_public_cidrs names fixed /32 scanner addresses.
+  # Passing null when disabled ensures the module's open 0.0.0.0/0 default is never applied.
+  eks_endpoint_public_access       = length(var.api_public_cidrs) > 0
+  eks_endpoint_public_access_cidrs = length(var.api_public_cidrs) > 0 ? var.api_public_cidrs : null
 }
 
 module "vpc" {
@@ -49,10 +54,10 @@ module "eks" {
   kubernetes_version = var.kubernetes_version
 
   # Nodes reach the private endpoint directly, operators through the bastion (bastion.tf). The public endpoint is
-  # off unless api_public_cidrs names the addresses allowed to reach it (a read-only scanner, never operators).
+  # off unless api_public_cidrs names the /32 addresses allowed to reach it (a read-only scanner, never operators).
   endpoint_private_access      = true
-  endpoint_public_access       = length(var.api_public_cidrs) > 0
-  endpoint_public_access_cidrs = length(var.api_public_cidrs) > 0 ? var.api_public_cidrs : null # null: the module's open 0.0.0.0/0 default never applies
+  endpoint_public_access       = local.eks_endpoint_public_access
+  endpoint_public_access_cidrs = local.eks_endpoint_public_access_cidrs
   security_group_additional_rules = {
     bastion_to_api = {
       description              = "Operators to the Kubernetes API, through the SSM bastion"
@@ -64,10 +69,6 @@ module "eks" {
 
   authentication_mode                      = "API" # IAM access entries only; the aws-auth ConfigMap is ignored
   enable_cluster_creator_admin_permissions = true
-
-  # Minimal EKS uses the cluster's default AWS-owned encryption instead of a customer-managed key.
-  create_kms_key    = !local.minimal_aws
-  encryption_config = local.minimal_aws ? null : {}
 
   vpc_id     = module.vpc.vpc_id
   subnet_ids = module.vpc.private_subnets

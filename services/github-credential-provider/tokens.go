@@ -4,19 +4,16 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"regexp"
 	"sync"
 	"time"
 )
-
-var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 var (
 	errNotConnected = errors.New("github not connected")
 	errReauth       = errors.New("github authorization expired; reconnect at /quark8s/github/connect")
 )
 
-// record is one user's GitHub authorization (users table item USER#<id>; format shared with workspace-gateway).
+// record is one user's GitHub authorization (github_tokens).
 type record struct {
 	Version               int64 // bumped by every token write; the conditional-write key
 	Access, Refresh       string
@@ -49,7 +46,7 @@ type refresher interface {
 var errBadRefresh = errors.New("refresh token rejected")
 
 // tokens hands out a user's access token, refreshing it with GitHub's single-use refresh tokens: one refresh per
-// version across all replicas (DynamoDB lease), the new refresh token persisted before the new access token is used.
+// version across all replicas (a lease in the database), the new refresh token persisted before the new access token is used.
 type tokens struct {
 	store     store
 	gh        refresher

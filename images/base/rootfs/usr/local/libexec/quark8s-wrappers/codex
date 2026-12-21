@@ -3,7 +3,7 @@
 # The real binary is /usr/local/libexec/codex/codex (Containerfile).
 #
 # A user saves the key on /quark8s/settings. The gateway then adds egress rules for their workspaces
-# (k8s/workspaces/egress-rules-openai.yaml) that replace `Authorization: Bearer <anything>` on api.openai.com with the
+# (charts/slipway/files/workspaces/egress-rules-openai.yaml) that replace `Authorization: Bearer <anything>` on api.openai.com with the
 # real key. Codex sends that header when OPENAI_API_KEY is set, so this wrapper sets OPENAI_API_KEY=sk-placeholder,
 # but only when egress puts a working key in. Without the rules the placeholder would reach OpenAI, which answers
 # 401, and ChatGPT subscription sign-ins (`codex login --device-auth`) should be left alone. Quark, T3 Code and

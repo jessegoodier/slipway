@@ -30,7 +30,7 @@ provider "aws" {
   default_tags {
     tags = {
       Project     = "agent-platform"
-      Environment = "eks-quark8s-1"
+      Environment = var.cluster_name
       Owner       = var.owner
       ManagedBy   = "terraform"
       Repo        = "quark8s"

@@ -23,7 +23,7 @@ type fakeVerifier struct{}
 
 func (fakeVerifier) verify(_ context.Context, raw string) (identity, error) {
 	if user, ok := strings.CutPrefix(raw, "good-"); ok {
-		return identity{User: user, Atespace: "u-" + user, Actor: "workspace", ActorUID: "uid"}, nil
+		return identity{User: user, Atespace: "acme-u-" + user, Actor: "workspace", ActorUID: "uid"}, nil
 	}
 	return identity{}, errors.New("bad token")
 }
@@ -185,7 +185,7 @@ func TestDailyQuotaExceeded403(t *testing.T) {
 	if !strings.HasPrefix(b.Message, "DailyQuotaExceeded") {
 		t.Fatalf("body %s", rec.Body)
 	}
-	if h.hits != 0 || h.st.activity["u-42/workspace"] != 0 {
+	if h.hits != 0 || h.st.activity["acme-u-42/workspace"] != 0 {
 		t.Fatal("over-cap request reached upstream or touched activity")
 	}
 
@@ -216,7 +216,7 @@ func TestInvokeSignsMetersAndLogs(t *testing.T) {
 	if up.URL.EscapedPath() != "/model/"+url.PathEscape(sonnetProfile)+"/invoke" {
 		t.Fatalf("not routed via the inference profile: %s", up.URL.EscapedPath())
 	}
-	if !strings.HasPrefix(up.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=AKID42/") ||
+	if !strings.HasPrefix(up.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=AKIDacme-u-42/") ||
 		!strings.Contains(up.Header.Get("Authorization"), "/us-east-1/bedrock/aws4_request") {
 		t.Fatalf("not SigV4 signed: %q", up.Header.Get("Authorization"))
 	}
@@ -234,17 +234,17 @@ func TestInvokeSignsMetersAndLogs(t *testing.T) {
 	if got := h.st.spend[quotaKey("42", "2026-11-16")]; !near(got, 0.022) {
 		t.Fatalf("spend %v", got)
 	}
-	if len(h.st.ledger) != 1 || h.st.ledger[0].Actor != "u-42/workspace" || h.st.ledger[0].Partial {
+	if len(h.st.ledger) != 1 || h.st.ledger[0].Actor != "acme-u-42/workspace" || h.st.ledger[0].Partial {
 		t.Fatalf("ledger %+v", h.st.ledger)
 	}
-	if h.st.activity["u-42/workspace"] != 0 {
+	if h.st.activity["acme-u-42/workspace"] != 0 {
 		t.Fatal("in-flight not decremented")
 	}
 	if len(h.st.logs) != 1 {
 		t.Fatalf("prompt logs %d", len(h.st.logs))
 	}
 	for k, v := range h.st.logs {
-		if !strings.HasPrefix(k, "prompts/date=2026-11-16/user=42/") || !strings.Contains(string(v), `"anthropic_version"`) {
+		if !strings.HasPrefix(k, "prompts/date=2026-11-16/user=acme-u-42/") || !strings.Contains(string(v), `"anthropic_version"`) {
 			t.Fatalf("log %s %s", k, v)
 		}
 	}
@@ -348,7 +348,7 @@ func TestConverseStreamRelayedAndMetered(t *testing.T) {
 	if len(h.st.ledger) != 1 || h.st.ledger[0].Partial || h.st.ledger[0].Usage != want {
 		t.Fatalf("ledger %+v", h.st.ledger)
 	}
-	if h.st.activity["u-7/workspace"] != 0 {
+	if h.st.activity["acme-u-7/workspace"] != 0 {
 		t.Fatal("in-flight not decremented")
 	}
 	for _, v := range h.st.logs {
@@ -401,3 +401,5 @@ func TestConverseStreamControls(t *testing.T) {
 		t.Fatalf("defaults: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func quotaKey(user, day string) string { return user + "/" + day }

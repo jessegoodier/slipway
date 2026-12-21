@@ -1,8 +1,0 @@
-# The SSH gateway on kind, added by scripts/kind.py when .env's QUARK8S_SSH is not disabled. No expose-<mode>.yaml:
-# `just kind-ssh` port-forwards to it, on the address the mode calls for.
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - ../../platform/ssh-gateway
-patches:
-  - path: patch.yaml

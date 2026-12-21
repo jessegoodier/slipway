@@ -1,14 +1,11 @@
 package main
 
-// What's new in the workspace images, for the dashboard (dashboard.go). Two files beside the persona templates
-// (WORKSPACE_TEMPLATE_DIR, from k8s/workspaces/):
+// What's new in the workspace images, for the dashboard (dashboard.go): changelog.yaml beside the persona templates
+// (WORKSPACE_TEMPLATE_DIR, from charts/slipway/files/workspaces), one entry per image version (IMAGE_VERSION,
+// images/base/Containerfile), newest first. scripts/image-changelog.py drafts it in the bump PR; people edit it.
 //
-//   changelog.yaml        one entry per image version (IMAGE_VERSION, images/base/Containerfile), newest first:
-//                         scripts/image-changelog.py drafts it in the bump PR, people edit it.
-//   image-versions.yaml  template name -> the image version it runs: scripts/image-push.py adds a line per pin.
-//
-// A workspace runs a template, not a version, so the second file is how the dashboard knows which entries an update
-// brings: those after the running template's version, up to the pinned template's.
+// A workspace runs a template, whose name carries its image version (imageOf), so the dashboard knows which entries an
+// update brings: those after the running template's version, up to the pinned template's.
 
 import (
 	"fmt"
@@ -21,10 +18,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-const (
-	changelogFile     = "changelog.yaml"
-	imageVersionsFile = "image-versions.yaml"
-)
+const changelogFile = "changelog.yaml"
 
 // changeEntry is one image version's notes.
 type changeEntry struct {
@@ -41,14 +35,13 @@ func (e changeEntry) forPersona(persona string) bool {
 }
 
 type changelog struct {
-	entries []changeEntry     // newest first
-	images  map[string]string // template name -> image version
+	entries []changeEntry // newest first
 }
 
-// loadChangelog reads both files from dir. A missing file is an empty one: the dashboard then shows versions without
+// loadChangelog reads the file from dir. A missing file is an empty one: the dashboard then shows versions without
 // notes. A malformed one is an error.
 func loadChangelog(dir string) (*changelog, error) {
-	c := &changelog{images: map[string]string{}}
+	c := &changelog{}
 	if err := readYAML(filepath.Join(dir, changelogFile), &c.entries); err != nil {
 		return nil, err
 	}
@@ -58,14 +51,6 @@ func loadChangelog(dir string) (*changelog, error) {
 		}
 	}
 	slices.SortStableFunc(c.entries, func(a, b changeEntry) int { return compareVersions(b.Version, a.Version) })
-	if err := readYAML(filepath.Join(dir, imageVersionsFile), &c.images); err != nil {
-		return nil, err
-	}
-	for t, v := range c.images {
-		if _, ok := parseVersion(v); !ok {
-			return nil, fmt.Errorf("%s: %s: version %q is not MAJOR.MINOR.PATCH", imageVersionsFile, t, v)
-		}
-	}
 	return c, nil
 }
 
@@ -83,28 +68,19 @@ func readYAML(path string, v any) error {
 	return nil
 }
 
-// imageOf is the image version template runs; "" when unknown.
-func (c *changelog) imageOf(template string) string {
-	template = sourceTemplate(template)
-	if c != nil && c.images[template] != "" {
-		return c.images[template]
-	}
-	return kindImageVersion(template)
-}
+// templateNumber is the chart's template number (charts/slipway/templates/_workspaces.tpl): the image version as
+// MAJOR*10000+MINOR*100+PATCH, then a 5-digit checksum of the template.
+var templateNumber = regexp.MustCompile(`^workspace-[a-z0-9-]+-v(\d{6,})$`)
 
-// kindTemplateNumber is scripts/kind.py's template number (kind_template): the image version as
-// MAJOR*10000+MINOR*100+PATCH, then a 5-digit checksum of the template. EKS templates count up from v1 instead, and
-// stay far below 6 digits.
-var kindTemplateNumber = regexp.MustCompile(`^workspace-[a-z0-9-]+-v(\d{6,})$`)
-
-// kindImageVersion is the image version a kind template's name carries, e.g. workspace-base-v40445740 -> 0.4.4.
-func kindImageVersion(template string) string {
-	m := kindTemplateNumber.FindStringSubmatch(template)
+// imageOf is the image version a template's name carries, e.g. workspace-base-v40445740 -> 0.4.4; "" when it has none (the
+// install runs its own images, without a version).
+func imageOf(template string) string {
+	m := templateNumber.FindStringSubmatch(sourceTemplate(template))
 	if m == nil {
 		return ""
 	}
 	n, err := strconv.Atoi(m[1][:len(m[1])-5])
-	if err != nil {
+	if err != nil || n == 0 {
 		return ""
 	}
 	return fmt.Sprintf("%d.%d.%d", n/10000, n/100%100, n%100)

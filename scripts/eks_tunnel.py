@@ -30,8 +30,8 @@ import tempfile
 import time
 from pathlib import Path
 
-# Fixed defaults for the standard clusters so both tunnels can be open at once; custom cluster_name overrides default to 16443.
-PORTS = {"eks-quark8s-1": 16443, "eks-quark8s-min-1": 16444}
+# Local port per cluster, so tunnels to several can be open at once. Others get 16443.
+PORTS = {"eks-quark8s-1": 16443}
 CLUSTER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 STATE = Path.home() / ".cache/quark8s"
 ONLINE_TIMEOUT = 180  # a new bastion takes about a minute to register with SSM

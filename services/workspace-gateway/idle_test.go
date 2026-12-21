@@ -12,9 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -69,19 +66,22 @@ func (f *fakeIdleStore) Workspaces(context.Context) ([]idleWorkspace, error)    
 func (f *fakeIdleStore) Bedrock(context.Context, []actorRef) (map[actorRef]bedrockActivity, error) {
 	return f.bed, nil
 }
-func (f *fakeIdleStore) MarkAwake(context.Context, string, time.Time) error {
+func (f *fakeIdleStore) MarkAwake(context.Context, idleWorkspace, time.Time) error {
 	f.rec("awake")
 	return nil
 }
-func (f *fakeIdleStore) MarkAsleep(context.Context, string) error { f.rec("asleep"); return nil }
-func (f *fakeIdleStore) MarkSuspended(_ context.Context, _ string, _, wake time.Time) error {
+func (f *fakeIdleStore) MarkAsleep(context.Context, idleWorkspace) error { f.rec("asleep"); return nil }
+func (f *fakeIdleStore) MarkSuspended(_ context.Context, _ idleWorkspace, _, wake time.Time) error {
 	f.rec("suspended")
 	f.wake = wake
 	return nil
 }
-func (f *fakeIdleStore) ClearWake(context.Context, string) error { f.rec("clear-wake"); return nil }
-func (f *fakeIdleStore) Release(context.Context, string) error   { f.rec("release"); return nil }
-func (f *fakeIdleStore) MarkEvicted(_ context.Context, _ string, _, wake time.Time) error {
+func (f *fakeIdleStore) ClearWake(context.Context, idleWorkspace) error {
+	f.rec("clear-wake")
+	return nil
+}
+func (f *fakeIdleStore) Release(context.Context, string) error { f.rec("release"); return nil }
+func (f *fakeIdleStore) MarkEvicted(_ context.Context, _ idleWorkspace, _, wake time.Time) error {
 	f.rec("evicted")
 	f.wake = wake
 	return nil
@@ -91,9 +91,11 @@ func (f *fakeIdleStore) SeedSSOSeen(_ context.Context, _ string, _ time.Time) er
 	return nil
 }
 
+func (f *fakeIdleStore) Purge(context.Context, time.Time) error { return nil }
+
 func idleSetup(w idleWorkspace, state ateapi.ActorState, act quarkActivity, bed *bedrockActivity) (*idleController, *fakeIdleActors, *fakeIdleStore, *[]requestLog) {
 	if w.User == "" {
-		w.User, w.Email, w.Ref, w.Status = "jane", "jane@example.org", actorRef{"u-jane", "workspace"}, statusReady
+		w.User, w.Email, w.Ref, w.Status = "jane", "jane@example.org", actorRef{"acme-u-jane", "workspace"}, statusReady
 	}
 	st := &fakeIdleStore{leased: true, ws: []idleWorkspace{w}, bed: map[actorRef]bedrockActivity{}}
 	if bed != nil {
@@ -152,7 +154,7 @@ func TestIdleDecisions(t *testing.T) {
 		{name: "scheduled task later: suspend and wake", w: idleWorkspace{AwakeSince: ago(2 * time.Hour)},
 			act:    quarkActivity{LastActivity: quiet.LastActivity, NextScheduled: idleNow.Add(time.Hour).Unix()},
 			actors: []string{"probe", "suspend"}, store: []string{"suspended"}, wantLog: "wakes 2026-11-21T13:00:00Z"},
-		{name: "not ready: hands off", w: idleWorkspace{User: "jane", Ref: actorRef{"u-jane", "workspace"}, Status: statusUpdating, AwakeSince: ago(2 * time.Hour)}, act: quiet},
+		{name: "not ready: hands off", w: idleWorkspace{User: "jane", Ref: actorRef{"acme-u-jane", "workspace"}, Status: statusUpdating, AwakeSince: ago(2 * time.Hour)}, act: quiet},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -214,7 +216,7 @@ func TestEviction(t *testing.T) {
 		{name: "idle suspend off: evictions still handled", idleOff: true, w: idleWorkspace{AwakeSince: ago(10 * time.Minute)},
 			sigterm: ago(time.Minute), act: quiet, actors: []string{"probe", "suspend"}, store: []string{"evicted"}, wantLog: "SIGTERM"},
 		{name: "idle suspend off: no idle checks", idleOff: true, w: idleWorkspace{AwakeSince: ago(2 * time.Hour)}, act: quiet},
-		{name: "not ready: hands off", w: idleWorkspace{User: "jane", Ref: actorRef{"u-jane", "workspace"}, Status: statusUpdating},
+		{name: "not ready: hands off", w: idleWorkspace{User: "jane", Ref: actorRef{"acme-u-jane", "workspace"}, Status: statusUpdating},
 			sigterm: ago(time.Minute), act: quiet},
 	}
 	for _, tc := range cases {
@@ -375,131 +377,11 @@ func TestIdleSettings(t *testing.T) {
 	}
 }
 
-// --- DynamoDB store ---
-
-type fakeIdleDDB struct {
-	mu      sync.Mutex
-	leaseCF bool
-	scan    []map[string]types.AttributeValue
-	updates []*dynamodb.UpdateItemInput
-	puts    []*dynamodb.PutItemInput
-	batch   map[string]map[string]types.AttributeValue
-}
-
-func (f *fakeIdleDDB) Scan(context.Context, *dynamodb.ScanInput, ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
-	return &dynamodb.ScanOutput{Items: f.scan}, nil
-}
-func (f *fakeIdleDDB) BatchGetItem(_ context.Context, in *dynamodb.BatchGetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.BatchGetItemOutput, error) {
-	out := &dynamodb.BatchGetItemOutput{Responses: map[string][]map[string]types.AttributeValue{}}
-	for tbl, ka := range in.RequestItems {
-		for _, k := range ka.Keys {
-			if it, ok := f.batch[str(k, "pk")]; ok {
-				out.Responses[tbl] = append(out.Responses[tbl], it)
-			}
-		}
-	}
-	return out, nil
-}
-func (f *fakeIdleDDB) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.puts = append(f.puts, in)
-	if f.leaseCF {
-		return nil, &types.ConditionalCheckFailedException{Message: aws.String("held")}
-	}
-	return &dynamodb.PutItemOutput{}, nil
-}
-func (f *fakeIdleDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.updates = append(f.updates, in)
-	return &dynamodb.UpdateItemOutput{}, nil
-}
-
-func TestDDBIdleStore(t *testing.T) {
-	f := &fakeIdleDDB{
-		scan: []map[string]types.AttributeValue{
-			{"pk": s("META#workspaces"), "n": n(2)},
-			{"pk": s("USER#jane"), "email": s("jane@example.org"), "ws_atespace": s("u-jane"), "ws_actor": s("workspace"), "ws_status": s("ready"),
-				"idle_timeout_min": n(60), "idle_awake_since": n(idleNow.Unix()), "idle_wake_at": n(idleNow.Add(time.Hour).Unix()),
-				"evict_suspended": n(ago(time.Hour).Unix())},
-			{"pk": s("USER#gh-only"), "github_login": s("octo")},
-			{"pk": s("USER#bad"), "email": s("bad@example.org"), "ws_atespace": s("U_bad"), "ws_actor": s("workspace")},
-			// Extra workspaces (extra.go): jane's takes her timeout; an orphan or one outside its owner's atespace is skipped.
-			{"pk": s("WS#jane#kc"), "email": s("jane@example.org"), "user": s("jane"), "ws_atespace": s("u-jane"), "ws_actor": s("kc"),
-				"ws_status": s("ready"), "idle_awake_since": n(ago(time.Minute).Unix())},
-			{"pk": s("WS#nobody#x"), "email": s("x@example.org"), "user": s("nobody"), "ws_atespace": s("u-nobody"), "ws_actor": s("x"), "ws_status": s("ready")},
-			{"pk": s("WS#jane#evil"), "email": s("jane@example.org"), "user": s("jane"), "ws_atespace": s("u-joe"), "ws_actor": s("evil"), "ws_status": s("ready")},
-		},
-		batch: map[string]map[string]types.AttributeValue{
-			"actor:activity:u-jane/workspace": {"pk": s("actor:activity:u-jane/workspace"), "in_flight": n(1), "last_ts": n(idleNow.Unix())},
-		},
-	}
-	d := &ddbIdleStore{ddb: f, users: "users", realtime: "rt", now: func() time.Time { return idleNow }}
-	ctx := context.Background()
-
-	ws, err := d.Workspaces(ctx)
-	want := idleWorkspace{User: "jane", Email: "jane@example.org", Ref: actorRef{"u-jane", "workspace"}, Status: statusReady,
-		Timeout: time.Hour, AwakeSince: idleNow, WakeAt: idleNow.Add(time.Hour)}
-	if len(ws) == 2 {
-		if x := ws[1]; x.Key != "WS#jane#kc" || x.User != "jane" || x.Ref != (actorRef{"u-jane", "kc"}) || x.Timeout != time.Hour ||
-			!x.AwakeSince.Equal(ago(time.Minute)) || ws[0].Key != "USER#jane" {
-			t.Errorf("extra workspace %+v", x)
-		}
-	}
-	if err != nil || len(ws) != 2 || ws[0].User != want.User || ws[0].Ref != want.Ref || ws[0].Timeout != want.Timeout ||
-		!ws[0].AwakeSince.Equal(want.AwakeSince) || !ws[0].WakeAt.Equal(want.WakeAt) || !ws[0].Evicted.Equal(ago(time.Hour)) {
-		t.Fatalf("workspaces %+v %v", ws, err)
-	}
-	bed, err := d.Bedrock(ctx, []actorRef{{"u-jane", "workspace"}, {"u-joe", "workspace"}})
-	if b := bed[actorRef{"u-jane", "workspace"}]; err != nil || len(bed) != 1 || b.InFlight != 1 || !b.Last.Equal(idleNow) {
-		t.Fatalf("bedrock %+v %v", bed, err)
-	}
-
-	if ok, err := d.Lease(ctx, "gw-1", idleNow.Add(time.Minute)); !ok || err != nil {
-		t.Fatalf("lease: %v %v", ok, err)
-	}
-	f.leaseCF = true
-	if ok, err := d.Lease(ctx, "gw-2", idleNow.Add(time.Minute)); ok || err != nil {
-		t.Fatalf("lease held elsewhere: %v %v", ok, err)
-	}
-	if c := aws.ToString(f.puts[0].ConditionExpression); !strings.Contains(c, "#e < :now OR #h = :me") || str(f.puts[0].Item, "pk") != idleLeaseKey {
-		t.Fatalf("lease put %+v", f.puts[0])
-	}
-
-	_ = d.MarkSuspended(ctx, "USER#jane", idleNow, time.Time{})
-	_ = d.MarkSuspended(ctx, "USER#jane", idleNow, idleNow.Add(time.Hour))
-	_ = d.MarkAwake(ctx, "USER#jane", idleNow)
-	_ = d.MarkEvicted(ctx, "USER#jane", idleNow, time.Time{})
-	_ = d.MarkEvicted(ctx, "USER#jane", idleNow, idleNow)
-	for i, tc := range []struct{ expr, cond string }{
-		{"SET idle_suspended = :at REMOVE idle_awake_since, idle_wake_at", "attribute_exists(email) AND ws_status = :ready"},
-		{"SET idle_suspended = :at, idle_wake_at = :w REMOVE idle_awake_since", "attribute_exists(email) AND ws_status = :ready"},
-		{"SET idle_awake_since = :t REMOVE idle_wake_at", "attribute_exists(email)"},
-		{"SET evict_suspended = :at REMOVE idle_awake_since, idle_wake_at", "attribute_exists(email) AND ws_status = :ready"},
-		{"SET evict_suspended = :at, idle_wake_at = :w REMOVE idle_awake_since", "attribute_exists(email) AND ws_status = :ready"},
-	} {
-		u := f.updates[i]
-		if aws.ToString(u.UpdateExpression) != tc.expr || str(u.Key, "pk") != "USER#jane" || aws.ToString(u.ConditionExpression) != tc.cond {
-			t.Errorf("update %d: expr=%q cond=%q", i, aws.ToString(u.UpdateExpression), aws.ToString(u.ConditionExpression))
-		}
-	}
-
-	if err := d.Release(ctx, "gw-1"); err != nil {
-		t.Fatal(err)
-	}
-	u := f.updates[len(f.updates)-1]
-	if str(u.Key, "pk") != idleLeaseKey || aws.ToString(u.UpdateExpression) != "SET #e = :zero" ||
-		aws.ToString(u.ConditionExpression) != "#h = :me" || str(u.ExpressionAttributeValues, ":me") != "gw-1" {
-		t.Fatalf("release %+v", u)
-	}
-}
-
 func TestProvisionerEviction(t *testing.T) {
 	var code int
 	var body string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/eviction" || r.Host != "workspace.u-jane:8081" {
+		if r.URL.Path != "/eviction" || r.Host != "workspace.acme-u-jane:8081" {
 			t.Errorf("request %s %s", r.Host, r.URL.Path)
 		}
 		w.WriteHeader(code)
@@ -508,7 +390,7 @@ func TestProvisionerEviction(t *testing.T) {
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
 	p := &ateProvisioner{pairPort: 8081, pair: &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u)}}}
-	ref := actorRef{"u-jane", "workspace"}
+	ref := actorRef{"acme-u-jane", "workspace"}
 	for _, tc := range []struct {
 		code    int
 		body    string

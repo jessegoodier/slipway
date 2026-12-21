@@ -1,13 +1,12 @@
 package main
 
 // Admin GitHub App setup (/quark8s/admin/github): creates a GitHub App via GitHub's manifest flow or saves an
-// existing app's OAuth client into META#github-app (KMS-sealed client_secret), with fallback to the mounted
+// existing app's OAuth client in the database (client_secret sealed), with fallback to the mounted
 // Kubernetes Secret directory (GITHUB_APP_SECRET_DIR: client-secret, client-id, slug; plus GITHUB_APP_CLIENT_ID /
 // GITHUB_APP_SLUG env vars for GitOps). Both workspace-gateway and github-credential-provider reload dynamically
 // without restarting.
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -26,26 +25,20 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"shared/sealed"
 )
 
 const (
-	githubAppConfigPK      = "META#github-app"
-	githubAppStatePK       = "META#github-app-state"
-	githubAppConfigPurpose = "github-app-config"
-	githubAppCacheTTL      = 30 * time.Second
-	githubAppCreatePath    = githubAdminPath + "/create"
-	githubAppCallbackPath  = githubAdminPath + "/callback"
-	githubAppManualPath    = githubAdminPath + "/manual"
-	githubAppDeletePath    = githubAdminPath + "/delete"
+	githubAppCreatePath   = githubAdminPath + "/create"
+	githubAppCallbackPath = githubAdminPath + "/callback"
+	githubAppManualPath   = githubAdminPath + "/manual"
+	githubAppDeletePath   = githubAdminPath + "/delete"
 )
 
 var (
@@ -60,7 +53,7 @@ type githubAppConfig struct {
 	Slug         string    `json:"slug"`
 	ClientID     string    `json:"client_id"`
 	ClientSecret string    `json:"client_secret"`
-	Source       string    `json:"-"` // "admin" (META#github-app) or "secret" (mounted K8s Secret file)
+	Source       string    `json:"-"` // "admin" (the database) or "secret" (mounted K8s Secret file)
 	Updated      time.Time `json:"-"`
 }
 
@@ -105,142 +98,39 @@ func (s *staticGitHubAppStore) ManifestStateKey(context.Context) ([]byte, error)
 	return k[:], nil
 }
 
-type appDDBAPI interface {
-	GetItem(context.Context, *dynamodb.GetItemInput, ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
-	PutItem(context.Context, *dynamodb.PutItemInput, ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error)
-	UpdateItem(context.Context, *dynamodb.UpdateItemInput, ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error)
-}
-
-type appKMSAPI interface {
-	Encrypt(context.Context, *kms.EncryptInput, ...func(*kms.Options)) (*kms.EncryptOutput, error)
-	Decrypt(context.Context, *kms.DecryptInput, ...func(*kms.Options)) (*kms.DecryptOutput, error)
-}
-
-// awsGitHubAppStore resolves the GitHub App from META#github-app in DynamoDB first (KMS-sealed client_secret),
-// falling back to GITHUB_APP_SECRET_DIR (flat Kubernetes Secret keys: client-secret, client-id, slug) plus
-// optional GITHUB_APP_CLIENT_ID / GITHUB_APP_SLUG environment variables.
-type awsGitHubAppStore struct {
-	ddb       appDDBAPI
-	kms       appKMSAPI
-	table     string
-	keyID     string
+// pgGitHubAppStore resolves the GitHub App an admin set up (github_app) first, falling back to GITHUB_APP_SECRET_DIR
+// (flat Kubernetes Secret keys: client-secret, client-id, slug) plus optional GITHUB_APP_CLIENT_ID / GITHUB_APP_SLUG
+// environment variables.
+type pgGitHubAppStore struct {
+	db        *pgxpool.Pool
+	box       *sealed.Box
 	secretDir string
 	envCID    string
 	envSlug   string
-	now       func() time.Time
-
-	mu          sync.Mutex
-	ddbLoadedAt time.Time
-	ddbCfg      *githubAppConfig
-	ddbSecretCT []byte
-	ddbSecretPT string
-
-	stateKey []byte
 }
 
-func newAWSGitHubAppStore(ddb appDDBAPI, k appKMSAPI, table, keyID, secretDir string) *awsGitHubAppStore {
-	return &awsGitHubAppStore{
-		ddb:       ddb,
-		kms:       k,
-		table:     table,
-		keyID:     keyID,
-		secretDir: secretDir,
-		envCID:    strings.TrimSpace(os.Getenv("GITHUB_APP_CLIENT_ID")),
-		envSlug:   strings.TrimSpace(os.Getenv("GITHUB_APP_SLUG")),
-		now:       time.Now,
-	}
+func newGitHubAppStore(pool *pgxpool.Pool, box *sealed.Box, secretDir string) *pgGitHubAppStore {
+	return &pgGitHubAppStore{db: pool, box: box, secretDir: secretDir,
+		envCID:  strings.TrimSpace(os.Getenv("GITHUB_APP_CLIENT_ID")),
+		envSlug: strings.TrimSpace(os.Getenv("GITHUB_APP_SLUG"))}
 }
 
-func githubAppEncContext() map[string]string {
-	return map[string]string{"purpose": githubAppConfigPurpose}
-}
-
-func (a *awsGitHubAppStore) LoadGitHubApp(ctx context.Context) (*githubAppConfig, error) {
-	if cfg, err := a.loadFromDDB(ctx); err != nil {
-		return nil, err
-	} else if cfg != nil {
-		return cfg, nil
+func (a *pgGitHubAppStore) LoadGitHubApp(ctx context.Context) (*githubAppConfig, error) {
+	cfg := githubAppConfig{Source: "admin"}
+	var ct []byte
+	err := a.db.QueryRow(ctx, `SELECT slug, client_id, ciphertext, updated FROM github_app`).Scan(&cfg.Slug, &cfg.ClientID, &ct, &cfg.Updated)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return a.loadFromDir()
 	}
-	return a.loadFromDir()
-}
-
-func (a *awsGitHubAppStore) loadFromDDB(ctx context.Context) (*githubAppConfig, error) {
-	if a.ddb == nil || a.table == "" {
-		return nil, nil
-	}
-	a.mu.Lock()
-	if !a.ddbLoadedAt.IsZero() && a.now().Sub(a.ddbLoadedAt) < githubAppCacheTTL {
-		var out *githubAppConfig
-		if a.ddbCfg != nil {
-			c := *a.ddbCfg
-			out = &c
-		}
-		a.mu.Unlock()
-		return out, nil
-	}
-	a.mu.Unlock()
-
-	out, err := a.ddb.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName:      &a.table,
-		Key:            map[string]types.AttributeValue{"pk": &types.AttributeValueMemberS{Value: githubAppConfigPK}},
-		ConsistentRead: aws.Bool(true),
-	})
 	if err != nil {
 		return nil, err
 	}
-	cid := str(out.Item, "client_id")
-	ctAttr, hasCT := out.Item["client_secret_ct"].(*types.AttributeValueMemberB)
-	if cid == "" || !hasCT || len(ctAttr.Value) == 0 {
-		a.mu.Lock()
-		a.ddbLoadedAt, a.ddbCfg = a.now(), nil
-		a.mu.Unlock()
-		return nil, nil
-	}
-	secret, err := a.openSecret(ctx, ctAttr.Value)
+	secret, err := a.box.Open(sealed.GitHubApp, "", ct)
 	if err != nil {
 		return nil, err
 	}
-	cfg := &githubAppConfig{
-		Slug:         str(out.Item, "slug"),
-		ClientID:     cid,
-		ClientSecret: secret,
-		Source:       "admin",
-		Updated:      unix(out.Item, "updated"),
-	}
-	a.mu.Lock()
-	a.ddbLoadedAt = a.now()
-	c := *cfg
-	a.ddbCfg = &c
-	a.mu.Unlock()
-	return cfg, nil
-}
-
-func (a *awsGitHubAppStore) openSecret(ctx context.Context, ct []byte) (string, error) {
-	a.mu.Lock()
-	if len(a.ddbSecretCT) > 0 && bytes.Equal(a.ddbSecretCT, ct) {
-		pt := a.ddbSecretPT
-		a.mu.Unlock()
-		return pt, nil
-	}
-	a.mu.Unlock()
-
-	out, err := a.kms.Decrypt(ctx, &kms.DecryptInput{
-		KeyId:             &a.keyID,
-		CiphertextBlob:    ct,
-		EncryptionContext: githubAppEncContext(),
-	})
-	if err != nil {
-		return "", err
-	}
-	pt := strings.TrimSpace(string(out.Plaintext))
-	if pt == "" {
-		return "", errors.New("sealed github app client_secret is empty")
-	}
-	a.mu.Lock()
-	a.ddbSecretCT = bytes.Clone(ct)
-	a.ddbSecretPT = pt
-	a.mu.Unlock()
-	return pt, nil
+	cfg.ClientSecret = string(secret)
+	return &cfg, nil
 }
 
 func readOptionalKeyFile(dir, name string) (val string, mod time.Time, err error) {
@@ -262,7 +152,7 @@ func readOptionalKeyFile(dir, name string) (val string, mod time.Time, err error
 	return strings.TrimSpace(string(b)), st.ModTime().UTC(), nil
 }
 
-func (a *awsGitHubAppStore) loadFromDir() (*githubAppConfig, error) {
+func (a *pgGitHubAppStore) loadFromDir() (*githubAppConfig, error) {
 	if a.secretDir == "" {
 		return nil, nil
 	}
@@ -296,162 +186,32 @@ func (a *awsGitHubAppStore) loadFromDir() (*githubAppConfig, error) {
 	}, nil
 }
 
-func (a *awsGitHubAppStore) SaveGitHubApp(ctx context.Context, cfg githubAppConfig) error {
-	if a.ddb == nil || a.kms == nil || a.table == "" || a.keyID == "" {
-		return errors.New("dynamodb and kms are required to save github app config")
-	}
-	enc, err := a.kms.Encrypt(ctx, &kms.EncryptInput{
-		KeyId:             &a.keyID,
-		Plaintext:         []byte(cfg.ClientSecret),
-		EncryptionContext: githubAppEncContext(),
-	})
-	if err != nil {
-		return err
-	}
-	now := a.now().UTC()
-	_, err = a.ddb.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName: &a.table,
-		Key:       map[string]types.AttributeValue{"pk": &types.AttributeValueMemberS{Value: githubAppConfigPK}},
-		UpdateExpression: aws.String(
-			"SET slug = :slug, client_id = :cid, client_secret_ct = :ct, updated = :now",
-		),
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":slug": &types.AttributeValueMemberS{Value: cfg.Slug},
-			":cid":  &types.AttributeValueMemberS{Value: cfg.ClientID},
-			":ct":   &types.AttributeValueMemberB{Value: enc.CiphertextBlob},
-			":now":  &types.AttributeValueMemberN{Value: strconv.FormatInt(now.Unix(), 10)},
-		},
-	})
-	if err != nil {
-		return err
-	}
-	cfg.Source = "admin"
-	cfg.Updated = now
-	a.mu.Lock()
-	a.ddbLoadedAt = now
-	c := cfg
-	a.ddbCfg = &c
-	a.ddbSecretCT = bytes.Clone(enc.CiphertextBlob)
-	a.ddbSecretPT = cfg.ClientSecret
-	a.mu.Unlock()
-	return nil
+func (a *pgGitHubAppStore) SaveGitHubApp(ctx context.Context, cfg githubAppConfig) error {
+	_, err := a.db.Exec(ctx, `INSERT INTO github_app (slug, client_id, ciphertext) VALUES ($1, $2, $3)
+		ON CONFLICT (single) DO UPDATE SET slug = excluded.slug, client_id = excluded.client_id, ciphertext = excluded.ciphertext, updated = now()`,
+		cfg.Slug, cfg.ClientID, a.box.Seal(sealed.GitHubApp, "", []byte(cfg.ClientSecret)))
+	return err
 }
 
-// DeleteGitHubApp clears META#github-app via UpdateItem REMOVE so workspace-gateway needs no dynamodb:DeleteItem grant.
-func (a *awsGitHubAppStore) DeleteGitHubApp(ctx context.Context) error {
-	if a.ddb == nil || a.table == "" {
-		return errors.New("dynamodb is required to clear github app config")
-	}
-	now := a.now().UTC()
-	_, err := a.ddb.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:        &a.table,
-		Key:              map[string]types.AttributeValue{"pk": &types.AttributeValueMemberS{Value: githubAppConfigPK}},
-		UpdateExpression: aws.String("REMOVE slug, client_id, client_secret_ct SET updated = :now"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":now": &types.AttributeValueMemberN{Value: strconv.FormatInt(now.Unix(), 10)},
-		},
-	})
-	if err != nil {
-		return err
-	}
-	a.mu.Lock()
-	a.ddbLoadedAt = now
-	a.ddbCfg = nil
-	a.mu.Unlock()
-	return nil
+func (a *pgGitHubAppStore) DeleteGitHubApp(ctx context.Context) error {
+	_, err := a.db.Exec(ctx, `DELETE FROM github_app`)
+	return err
 }
 
-// ManifestStateKey returns a 32-byte HMAC key shared across all gateway replicas (stored KMS-sealed in
-// META#github-app-state) so manifest creation callbacks succeed regardless of which replica handles them.
-func (a *awsGitHubAppStore) ManifestStateKey(ctx context.Context) ([]byte, error) {
-	a.mu.Lock()
-	if len(a.stateKey) == 32 {
-		k := bytes.Clone(a.stateKey)
-		a.mu.Unlock()
-		return k, nil
-	}
-	a.mu.Unlock()
-
-	if a.ddb == nil || a.kms == nil || a.table == "" || a.keyID == "" {
-		return nil, errors.New("dynamodb and kms are required for github manifest state")
-	}
-	readKey := func() ([]byte, error) {
-		out, err := a.ddb.GetItem(ctx, &dynamodb.GetItemInput{
-			TableName:      &a.table,
-			Key:            map[string]types.AttributeValue{"pk": &types.AttributeValueMemberS{Value: githubAppStatePK}},
-			ConsistentRead: aws.Bool(true),
-		})
-		if err != nil {
-			return nil, err
-		}
-		ctAttr, ok := out.Item["state_key_ct"].(*types.AttributeValueMemberB)
-		if !ok || len(ctAttr.Value) == 0 {
-			return nil, nil
-		}
-		dec, err := a.kms.Decrypt(ctx, &kms.DecryptInput{
-			KeyId:             &a.keyID,
-			CiphertextBlob:    ctAttr.Value,
-			EncryptionContext: githubAppEncContext(),
-		})
-		if err != nil {
-			return nil, err
-		}
-		if len(dec.Plaintext) != 32 {
-			return nil, errors.New("manifest state key has wrong length")
-		}
-		return dec.Plaintext, nil
-	}
-
-	if k, err := readKey(); err != nil {
-		return nil, err
-	} else if len(k) == 32 {
-		a.mu.Lock()
-		a.stateKey = bytes.Clone(k)
-		a.mu.Unlock()
-		return k, nil
-	}
-
+// ManifestStateKey returns a 32-byte HMAC key every gateway replica shares, created on first use, so a manifest
+// callback succeeds whichever replica handles it.
+func (a *pgGitHubAppStore) ManifestStateKey(ctx context.Context) ([]byte, error) {
 	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
+	_, _ = rand.Read(raw) // never fails (crypto/rand)
+	if _, err := a.db.Exec(ctx, `INSERT INTO gateway_keys (name, ciphertext) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`,
+		sealed.GitHubState, a.box.Seal(sealed.GitHubState, "", raw)); err != nil {
 		return nil, err
 	}
-	enc, err := a.kms.Encrypt(ctx, &kms.EncryptInput{
-		KeyId:             &a.keyID,
-		Plaintext:         raw,
-		EncryptionContext: githubAppEncContext(),
-	})
-	if err != nil {
+	var ct []byte
+	if err := a.db.QueryRow(ctx, `SELECT ciphertext FROM gateway_keys WHERE name = $1`, sealed.GitHubState).Scan(&ct); err != nil {
 		return nil, err
 	}
-	_, err = a.ddb.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName: &a.table,
-		Item: map[string]types.AttributeValue{
-			"pk":           &types.AttributeValueMemberS{Value: githubAppStatePK},
-			"state_key_ct": &types.AttributeValueMemberB{Value: enc.CiphertextBlob},
-			"updated":      &types.AttributeValueMemberN{Value: strconv.FormatInt(a.now().Unix(), 10)},
-		},
-		ConditionExpression: aws.String("attribute_not_exists(pk)"),
-	})
-	if err != nil {
-		var cf *types.ConditionalCheckFailedException
-		if errors.As(err, &cf) {
-			k, err2 := readKey()
-			if err2 != nil {
-				return nil, err2
-			}
-			if len(k) == 32 {
-				a.mu.Lock()
-				a.stateKey = bytes.Clone(k)
-				a.mu.Unlock()
-				return k, nil
-			}
-		}
-		return nil, err
-	}
-	a.mu.Lock()
-	a.stateKey = bytes.Clone(raw)
-	a.mu.Unlock()
-	return raw, nil
+	return a.box.Open(sealed.GitHubState, "", ct)
 }
 
 // buildGitHubAppManifest builds the GitHub App manifest JSON with least-privilege repository permissions
@@ -592,7 +352,7 @@ func formatGitHubEnvSnippet(cfg githubAppConfig) string {
 
 func (g *gateway) serveGitHubAdmin(w http.ResponseWriter, r *http.Request, email string) {
 	if g.github == nil || g.github.appStore == nil {
-		page(w, http.StatusServiceUnavailable, "GitHub App setup requires USERS_TABLE, GITHUB_TOKEN_KMS_KEY and PUBLIC_URL.")
+		page(w, http.StatusServiceUnavailable, "GitHub App setup requires PUBLIC_URL.")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -795,7 +555,7 @@ details.drawer .links{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px}
 {{if .EnvSnippet}}
 <div class="box" style="margin-top:16px">
 <strong>Save to <code>.env</code> (shown once)</strong>
-<p class="desc">Optional: paste these into your local <code>.env</code> so <code>just kind-up-all</code>, <code>just up</code>, or <code>just minimal-up</code> writes them to the <code>github-app</code> Kubernetes Secret on rebuilds.</p>
+<p class="desc">Optional: paste these into your local <code>.env</code> so <code>just kind-up</code> writes them to the <code>github-app</code> Kubernetes Secret on rebuilds.</p>
 <pre class="envbox">{{.EnvSnippet}}</pre>
 </div>
 {{end}}
@@ -807,7 +567,7 @@ details.drawer .links{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px}
 <div class="box">
 <dl class="kv">
 <dt>Status</dt><dd><span class="pill ready">Configured</span></dd>
-<dt>Source</dt><dd>{{if eq .Config.Source "admin"}}In-app (<code>META#github-app</code>){{else}}Kubernetes Secret (<code>github-app</code>){{end}}</dd>
+<dt>Source</dt><dd>{{if eq .Config.Source "admin"}}In-app{{else}}Kubernetes Secret (<code>github-app</code>){{end}}</dd>
 {{if .Config.Slug}}<dt>App slug</dt><dd><code>{{.Config.Slug}}</code></dd>{{end}}
 <dt>Client ID</dt><dd><code>{{.Config.ClientID}}</code></dd>
 <dt>OAuth callback</dt><dd><code>{{.CallbackURL}}</code></dd>
@@ -843,7 +603,7 @@ details.drawer .links{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px}
 
 <section>
 <h2>Connect existing app or rotate client secret</h2>
-<p class="desc">Save credentials from an existing GitHub App into <code>META#github-app</code> (encrypted with KMS). Make sure <code>{{.CallbackURL}}</code> is registered as a Callback URL on the app and <b>User-to-server token expiration</b> is enabled.</p>
+<p class="desc">Save credentials from an existing GitHub App here (stored encrypted). Make sure <code>{{.CallbackURL}}</code> is registered as a Callback URL on the app and <b>User-to-server token expiration</b> is enabled.</p>
 <div class="box">
 <form method="post" action="` + githubAppManualPath + `">
 <div class="field"><label for="gh-slug">App slug (from <code>github.com/apps/&lt;slug&gt;</code>)</label><input id="gh-slug" name="slug" value="{{if .Config}}{{.Config.Slug}}{{end}}" maxlength="64" autocomplete="off"></div>

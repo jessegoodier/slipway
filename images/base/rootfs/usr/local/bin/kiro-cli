@@ -3,7 +3,7 @@
 # The real binary is /usr/local/libexec/kiro-cli/kiro-cli (Containerfile).
 #
 # A user saves the key on /quark8s/settings. The gateway then adds egress rules for their workspaces
-# (k8s/workspaces/egress-rules-kiro-api-key.yaml) that replace `Authorization: Bearer <anything>` on Kiro's hosts with
+# (charts/slipway/files/workspaces/egress-rules-kiro-api-key.yaml) that replace `Authorization: Bearer <anything>` on Kiro's hosts with
 # the real key. kiro-cli sends that header when KIRO_API_KEY is set, so this wrapper sets KIRO_API_KEY=ksk_placeholder,
 # but only when egress puts a working key in. Without the rules the placeholder would reach Kiro, which answers
 # "Invalid token", and `kiro-cli login` refuses to run while KIRO_API_KEY is set. Quark runs kiro-cli from PATH, so

@@ -1,0 +1,33 @@
+# The cluster side of slipway. Copy to platform.yaml, edit, then: just preflight, just platform. See docs/install.md.
+
+# kubectl context of the cluster.
+context: my-cluster
+
+# Every team with a release. Adding or removing one restarts Substrate's egress gateway, which drops open outbound
+# connections in every team's workspaces. Never reuse the id of a team that is gone.
+teams:
+  - { id: acme }
+
+# The worker pool all teams share. cpu and memory are what one worker offers: 116Gi fits 19 workspaces of 6 GiB. CPU can be
+# overcommitted, with cpuRequest as what the node really sets aside. Usually one worker per node.
+workers:
+  replicas: 3
+  cpu: "76"
+  cpuRequest: "12"
+  memory: 116Gi
+  # nodeSelector: { ate.dev/sandboxClass: gvisor }
+
+substrate:
+  # S3-compatible storage for workspace snapshots.
+  snapshotLocation: s3://slipway-snapshots/
+  storage:
+    endpoint: https://minio.example.com # empty: AWS
+    region: us-east-1
+    pathStyle: true
+    existingSecret: snapshot-storage # in ate-system: access-key-id, secret-access-key
+  # postgresStorageClass: fast # default: the cluster's default class
+  # imageRepo: registry.example.com/substrate # a mirror of ghcr.io/agent-substrate/substrate
+
+# network:
+#   kubeApi: [{ cidr: 10.96.0.1/32, port: 443 }] # default: found in the cluster
+#   clusterCidrs: [10.0.0.0/8] # pods, nodes and control plane. Default: every private range

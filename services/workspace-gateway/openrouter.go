@@ -1,6 +1,6 @@
 package main
 
-// Per-user OpenRouter API key (POST /quark8s/openrouter). It is stored KMS-encrypted as openrouter_ct on USER#<id>
+// Per-user OpenRouter API key (POST /quark8s/openrouter). It is stored sealed
 // (apikeys.go) and never enters the workspace. Saving it adds egress-rules-openrouter.yaml to the egress policy of every
 // workspace the user has (egressPolicy, provision.go): atenet-egress then replaces the `Authorization: Bearer ...`
 // header on OpenRouter's hosts with the real key from github-credential-provider (ate-secret://.../openrouter/api-key).

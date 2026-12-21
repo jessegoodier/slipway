@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,11 +15,8 @@ const testOpenRouterKey = "sk-or-v1-synthetic0123456789abcdef"
 var openrouterHosts = []string{"openrouter.ai", "eu.openrouter.ai", "us.openrouter.ai"}
 
 func TestOpenRouterEgressPolicyRules(t *testing.T) {
-	p := &ateProvisioner{egressFile: filepath.Join("..", "..", "k8s", "workspaces", "egress-policy.yaml")}
-	if !p.hasOpenRouterRules() {
-		t.Fatal("expected egress-rules-openrouter.yaml beside egress-policy.yaml")
-	}
-	ref := actorRef{"u-jane", "workspace"}
+	p := &ateProvisioner{egressFile: testTemplates + "/egress-policy.yaml"}
+	ref := actorRef{"acme-u-jane", "workspace"}
 	without, err := p.egressPolicy(ref, "base", egressOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +34,7 @@ func TestOpenRouterEgressPolicyRules(t *testing.T) {
 	}
 	hdrs := r.GetEffects().GetReplaceHeaders()
 	if len(hdrs) != 1 || hdrs[0].Header != "Authorization" || hdrs[0].Prefix != "Bearer " ||
-		hdrs[0].CredentialUri != "ate-secret://github.quark8s.internal/openrouter/api-key" {
+		hdrs[0].CredentialUri != "ate-secret://acme.quark8s.internal/openrouter/api-key" {
 		t.Fatalf("unexpected openrouter replaceHeaders: %+v", hdrs)
 	}
 }

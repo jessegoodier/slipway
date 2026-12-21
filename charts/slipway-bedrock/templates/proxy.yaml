@@ -1,0 +1,145 @@
+{{- include "bedrock.validate" . }}
+{{- $v := .Values }}
+{{- $name := "bedrock-finops-proxy" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" $name) | nindent 4 }}
+  {{- with $v.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+---
+# The name in the slipway chart's egress rules for workspaces (files/workspaces/egress-rules-bedrock.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: bedrock-proxy
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" $name) | nindent 4 }}
+spec:
+  selector:
+    app: {{ $name }}
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" $name) | nindent 4 }}
+spec:
+  replicas: {{ $v.replicas }}
+  selector:
+    matchLabels:
+      app: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "slipway.labels" (dict "root" . "name" $name) | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      terminationGracePeriodSeconds: 600 # answers in progress finish: it drains for up to 9 minutes
+      {{- include "slipway.pod" (dict "root" . "name" $name) | nindent 6 }}
+      securityContext:
+        {{- include "slipway.podSecurity" . | nindent 8 }}
+      containers:
+        - name: proxy
+          image: {{ include "slipway.image" (dict "root" . "name" $name) }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - { name: TEAM, value: {{ include "bedrock.team" . | quote }} }
+            - { name: BEDROCK_REGION, value: {{ $v.region | quote }} }
+            - { name: DEFAULT_DAILY_LIMIT_USD, value: {{ $v.defaultDailyLimitUsd | quote }} }
+            - { name: MODEL_PROFILES, value: {{ $v.modelProfiles | toJson | quote }} }
+            - { name: BEDROCK_INVOKER_ROLE_ARN, value: {{ $v.invokerRoleArn | quote }} }
+            - { name: PROMPT_LOG_BUCKET, value: {{ $v.promptLogBucket | quote }} }
+            # Substrate signs a token for the workspace behind each call; its certificate comes from the servicedns CA.
+            - { name: ACTOR_JWT_ISSUER, value: https://idp.ate-system.svc }
+            - { name: ACTOR_JWT_AUDIENCE, value: bedrock-proxy }
+            - { name: ACTOR_JWT_CA_FILE, value: /var/run/ate-servicedns-ca/trust-bundle.pem }
+            {{- include "slipway.dbEnv" (dict "root" . "login" "bedrock") | nindent 12 }}
+            {{- if eq $v.credentials.type "secret" }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: { secretKeyRef: { name: {{ $v.credentials.existingSecret }}, key: access-key-id } }
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: {{ $v.credentials.existingSecret }}, key: secret-access-key } }
+            {{- end }}
+            - { name: AWS_EC2_METADATA_DISABLED, value: "true" } # never the node's credentials
+            {{- with $v.endpoints.bedrock }}
+            - { name: BEDROCK_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
+            {{- with $v.endpoints.sts }}
+            - { name: AWS_ENDPOINT_URL_STS, value: {{ . | quote }} }
+            {{- end }}
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            {{- include "slipway.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - { name: servicedns-ca, mountPath: /var/run/ate-servicedns-ca, readOnly: true }
+            {{- include "slipway.dbMount" . | nindent 12 }}
+      volumes:
+        - name: servicedns-ca
+          projected:
+            sources:
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: trust-bundle.pem
+        {{- include "slipway.dbVolume" . | nindent 8 }}
+---
+# From Substrate's egress gateway, which adds the workspace's token; to Substrate's IdP (the token's keys), the database and
+# AWS. The slipway chart's postgres policy admits it when bedrock.enabled is set there.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" $name) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app: {{ $name }} }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ate-system }
+          podSelector:
+            matchLabels: { app: atenet-egress }
+      ports:
+        - { port: 8080, protocol: TCP }
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ate-system }
+          podSelector:
+            matchLabels: { app: ate-idp-server }
+      ports:
+        - { port: 8443, protocol: TCP }
+    {{- include "slipway.toPostgres" . | nindent 4 }}
+    {{- include "slipway.publicHTTPS" . | nindent 4 }}
+    {{- if eq $v.credentials.type "podIdentity" }}
+    # The EKS Pod Identity agent on the node. EC2 instance metadata (169.254.169.254) stays blocked.
+    - to:
+        - ipBlock: { cidr: 169.254.170.23/32 }
+      ports:
+        - { port: 80, protocol: TCP }
+    {{- end }}
+    {{- with $v.network.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}

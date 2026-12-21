@@ -7,8 +7,8 @@
 #      file (--urgent), never for the rest. A fixable CRITICAL in Ubuntu's packages forces a rebuild even with nothing to
 #      bump: the Containerfile's apt-get upgrade fixes it.
 #   3. Open a PR with the new IMAGE_VERSION, run ci and ci-workspace-image-build on its head commit (testing both
-#      architectures and publishing them to GHCR), and merge the PR automatically when both pass, so the image is ready
-#      to pull (`just kind-up`).
+#      architectures and publishing them to GHCR). When both pass, pin the published digests in charts/slipway/values.yaml and
+#      merge the PR automatically.
 # Needs the repo setting "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General). No AWS access.
 name: update-workspace-images
 
@@ -194,7 +194,7 @@ jobs:
           sha=$(git rev-parse HEAD)
           git push -f origin "$BRANCH"
           url=$(gh pr create --base "${{ github.ref_name }}" --head "$BRANCH" --title "images: bump workspace images to $TAG" \
-            --body "Automated by the \`update-workspace-images\` workflow ([run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}); reason: $REASON; the run's summary lists the version changes). \`ci\` and \`ci-workspace-image-build\` are testing $TAG and publishing it to GHCR; this PR auto-merges when both pass, then run \`just kind-up\` and \`just kind-migrate\`. If the build fails, close this and raise \`IMAGE_VERSION\` on main: part of $TAG may already be published.")
+            --body "Automated by the \`update-workspace-images\` workflow ([run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}); reason: $REASON; the run's summary lists the version changes). \`ci\` and \`ci-workspace-image-build\` are testing $TAG and publishing it to GHCR; this PR auto-merges when both pass, with the new digests pinned in \`charts/slipway/values.yaml\`. Then upgrade each team (\`just team-deploy\`, \`just team-migrate\`; kind: \`just kind-up\`, \`just kind-migrate\`). If the build fails, close this and raise \`IMAGE_VERSION\` on main: part of $TAG may already be published.")
           printf 'url=%s\nsha=%s\n' "$url" "$sha" >> "$GITHUB_OUTPUT"
 
   ci:
@@ -227,15 +227,42 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write # dispatch publish.yml for the new chart version
     outputs:
       state: ${{ steps.merge.outputs.state }}
     steps:
+      - name: Check out the bump
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.bump.outputs.sha }}
+      - name: Install uv for the image scripts
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # The chart can only pin digests once the images exist. The commit changes nothing but them, the version and the chart's
+      # own version (image-pin.py), so CI isn't run again for it.
+      - name: Pin the published images in the chart
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.bump.outputs.pr }}
+          SHA: ${{ needs.bump.outputs.sha }}
+          TAG: ${{ needs.bump.outputs.tag }}
+        run: |
+          if [ "$(gh pr view "$PR" --json state,headRefOid -q '.state + " " + .headRefOid')" != "OPEN $SHA" ]; then
+            echo "::notice::$PR was merged, closed or changed meanwhile; pin with scripts/image-pin.py"
+            echo "sha=$SHA" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          scripts/image-pin.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898729+github-actions[bot]@users.noreply.github.com"
+          git commit -m "charts: pin workspace images $TAG" charts/slipway/values.yaml charts/slipway/Chart.yaml
+          git push origin "HEAD:refs/heads/$BRANCH"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Merge pull request
         id: merge
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ needs.bump.outputs.pr }}
-          SHA: ${{ needs.bump.outputs.sha }}
+          SHA: ${{ steps.pin.outputs.sha }}
         run: |
           state=$(gh pr view "$PR" --json state -q .state)
           if [ "$state" != OPEN ]; then
@@ -246,6 +273,13 @@ jobs:
           gh pr merge "$PR" --merge --match-head-commit "$SHA"
           gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/$BRANCH" >/dev/null 2>&1 || true
           echo "state=AUTO_MERGED" >> "$GITHUB_OUTPUT"
+      # A push made with GITHUB_TOKEN starts no workflows, so publish.yml's push trigger never sees this merge. A dispatch
+      # is the exception. Without it the new chart version (image-pin.py raised it) is never published.
+      - name: Publish the chart
+        if: steps.merge.outputs.state == 'AUTO_MERGED'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run publish.yml --repo "${{ github.repository }}" --ref main
 
   summary:
     name: Summarize what this run did

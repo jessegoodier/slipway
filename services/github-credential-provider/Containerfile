@@ -1,12 +1,15 @@
-# Build: just github-provider-build. Base images are Red Hat Hardened Images (Project Hummingbird), pinned by tag + digest.
+# Build: docker build -f services/github-credential-provider/Containerfile services (the context is services/, for services/shared).
+# Base images are Red Hat Hardened Images (Project Hummingbird), pinned by tag + digest.
 # Builder runs natively and cross-compiles (Go under amd64 emulation on arm64 hosts segfaults).
 FROM --platform=$BUILDPLATFORM registry.access.redhat.com/hi/go:1.27.5-builder-1797434834@sha256:b3b5ebf96aaff27df1c08269f2e56126f1ba01455b9a7e14b9d8961b054b3fc6 AS build
 ARG TARGETOS=linux TARGETARCH=amd64
-WORKDIR /src
-COPY go.mod go.sum ./
+WORKDIR /src/github-credential-provider
+COPY shared/go.mod shared/go.sum ../shared/
+COPY github-credential-provider/go.mod github-credential-provider/go.sum ./
 RUN go mod download
-COPY *.go ./
-COPY credprovider/*.go ./credprovider/
+COPY shared ../shared
+COPY github-credential-provider/*.go ./
+COPY github-credential-provider/credprovider ./credprovider
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/github-credential-provider .
 
 # hi/static: CA certificates only, runs as 65532.

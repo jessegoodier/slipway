@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,11 +17,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/jackc/pgx/v5/pgxpool"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+
+	"shared/db"
+	"shared/sealed"
+	"shared/team"
 )
 
 func env(k, def string) string {
@@ -30,23 +32,51 @@ func env(k, def string) string {
 	return def
 }
 
-// setupGitHub wires dynamic GitHub App config: META#github-app in DynamoDB (configured via /quark8s/admin/github)
-// with fallback to the optional mounted Kubernetes Secret directory (GITHUB_APP_SECRET_DIR). Missing config at startup
-// is normal; the gateway starts unconfigured and activates GitHub as soon as an admin sets it up or the secret appears.
-func setupGitHub(cfg aws.Config, secretDir string) (*githubConnect, error) {
-	table, keyID := env("USERS_TABLE", ""), env("GITHUB_TOKEN_KMS_KEY", "")
-	if table == "" || keyID == "" {
-		return nil, errors.New("USERS_TABLE and GITHUB_TOKEN_KMS_KEY are required for GitHub")
-	}
+// setupGitHub wires dynamic GitHub App config: what an admin set up at /quark8s/admin/github, falling back to the
+// optional mounted Kubernetes Secret directory (GITHUB_APP_SECRET_DIR). Missing config at startup is normal; the gateway
+// starts unconfigured and activates GitHub as soon as an admin sets it up or the secret appears.
+func setupGitHub(pool *pgxpool.Pool, box *sealed.Box, secretDir string) (*githubConnect, error) {
 	pub, err := parsePublicURLs(env("PUBLIC_URL", ""))
 	if err != nil {
 		return nil, err
 	}
-	ddbClient := dynamodb.NewFromConfig(cfg)
-	kmsClient := kms.NewFromConfig(cfg)
-	st := &awsTokenStore{ddb: ddbClient, kms: kmsClient, table: table, keyID: keyID}
-	appStore := newAWSGitHubAppStore(ddbClient, kmsClient, table, keyID, secretDir)
-	return newDynamicGitHubConnect(appStore, pub, st), nil
+	return newDynamicGitHubConnect(newGitHubAppStore(pool, box, secretDir), pub, &pgTokenStore{db: pool, box: box}), nil
+}
+
+// registryFromEnv opens the install's database as TEAM.
+func registryFromEnv(ctx context.Context) (*pgRegistry, team.ID, error) {
+	id, err := team.Parse(os.Getenv("TEAM"))
+	if err != nil {
+		return nil, "", fmt.Errorf("TEAM: %w", err)
+	}
+	limit, err := strconv.Atoi(env("WORKSPACE_CAP", "10"))
+	if err != nil {
+		return nil, "", errors.New("bad WORKSPACE_CAP")
+	}
+	pool, err := db.Open(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return &pgRegistry{db: pool, team: id, limit: limit, now: time.Now, bedrock: os.Getenv("BEDROCK_ENABLED") == "true"}, id, nil
+}
+
+// provisionerFromEnv is the ate-api client. d's CA is also ate-api's: the same servicedns signer.
+func provisionerFromEnv(d *routerDialer) (*ateProvisioner, error) {
+	pairPort, err := strconv.Atoi(env("PAIRING_PORT", "8081"))
+	if err != nil {
+		return nil, errors.New("bad PAIRING_PORT")
+	}
+	return &ateProvisioner{
+		addr:        env("ATE_API_ADDR", "api.ate-system.svc:443"),
+		serverName:  env("ATE_API_SERVER_NAME", "api.ate-system.svc"),
+		caFile:      env("ATE_API_CA", d.caFile),
+		tokenFile:   env("ATE_API_TOKEN", "/var/run/ate-api/token"),
+		templateDir: env("WORKSPACE_TEMPLATE_DIR", "/etc/workspace-gateway"),
+		egressFile:  env("WORKSPACE_EGRESS_POLICY", "/etc/workspace-gateway/egress-policy.yaml"),
+		pairPort:    pairPort,
+		pair:        &http.Client{Transport: &http.Transport{DialContext: d.DialContext}, Timeout: 2 * time.Minute},
+		pollEvery:   2 * time.Second,
+	}, nil
 }
 
 // idleFromEnv reads IDLE_TIMEOUT (default 30m; 0 turns idle suspend off), IDLE_TIMEOUT_MAX (4h, the ceiling for
@@ -78,71 +108,78 @@ func idleFromEnv() (idleConfig, error) {
 	return c, errors.Join(errs...)
 }
 
-func routerDialerFromEnv(resumeWait time.Duration) *routerDialer {
-	return &routerDialer{
+func routerDialerFromEnv(resumeWait time.Duration) (*routerDialer, error) {
+	d := &routerDialer{
 		addr:       env("ROUTER_ADDR", "atenet-router.ate-system.svc:8444"),
 		serverName: env("ROUTER_SERVER_NAME", "atenet-router.ate-system.svc"),
 		certFile:   env("ROUTER_CLIENT_CERT", "/var/run/router-client/credential-bundle.pem"),
 		caFile:     env("ROUTER_CA", "/var/run/router-client/router-ca.pem"),
 		resumeWait: resumeWait,
 	}
+	if _, err := d.tlsConfig(); err != nil { // fail fast on a missing projected volume
+		return nil, fmt.Errorf("router tls: %w", err)
+	}
+	return d, nil
 }
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
-	if len(os.Args) > 1 { // the same image runs the SSH gateway (ssh_gateway.go)
-		err := fmt.Errorf("unknown command %q", os.Args[1])
-		if os.Args[1] == "ssh" {
+	if len(os.Args) > 1 { // the same image runs the SSH gateway (ssh_gateway.go) and the fleet commands (migrate.go)
+		var err error
+		switch cmd := os.Args[1]; cmd {
+		case "ssh":
 			err = sshMain()
+		case "migrate", "suspend":
+			err = fleetMain(cmd, os.Args[2:])
+		default:
+			err = errors.New("unknown command")
 		}
 		if err != nil {
-			slog.Error("ssh gateway", "err", err)
-			os.Exit(2)
+			slog.Error("command failed", "command", os.Args[1], "err", err)
+			os.Exit(1)
 		}
 		return
 	}
-	port, err1 := strconv.Atoi(env("ACTOR_PORT", "8080"))
-	pairPort, err2 := strconv.Atoi(env("PAIRING_PORT", "8081"))
-	limit, err3 := strconv.Atoi(env("WORKSPACE_CAP", "10"))
-	if err := errors.Join(err1, err2, err3); err != nil {
-		slog.Error("bad ACTOR_PORT/PAIRING_PORT/WORKSPACE_CAP", "err", err)
-		os.Exit(2)
-	}
-	users, reqs := env("USERS_TABLE", ""), env("REQUESTS_TABLE", "")
-	if users == "" || reqs == "" {
-		slog.Error("USERS_TABLE and REQUESTS_TABLE are required")
-		os.Exit(2)
-	}
-	cfg, err := config.LoadDefaultConfig(context.Background(), config.WithRegion(env("AWS_REGION", "us-east-1")))
+	port, err := strconv.Atoi(env("ACTOR_PORT", "8080"))
 	if err != nil {
-		slog.Error("aws config", "err", err)
-		os.Exit(1)
+		slog.Error("bad ACTOR_PORT")
+		os.Exit(2)
 	}
 	resumeWait, err := time.ParseDuration(env("RESUME_WAIT", "90s"))
 	if err != nil {
 		slog.Error("bad RESUME_WAIT")
 		os.Exit(2)
 	}
-	d := routerDialerFromEnv(resumeWait)
-	if _, err := d.tlsConfig(); err != nil { // fail fast on a missing projected volume
-		slog.Error("router tls", "err", err)
+	d, err := routerDialerFromEnv(resumeWait)
+	if err != nil {
+		slog.Error("router", "err", err)
 		os.Exit(1)
 	}
-	reg := &ddbRegistry{ddb: dynamodb.NewFromConfig(cfg), users: users, reqs: reqs, limit: limit, now: time.Now, requestLogDays: 90}
-	prov := &ateProvisioner{
-		addr:        env("ATE_API_ADDR", "api.ate-system.svc:443"),
-		serverName:  env("ATE_API_SERVER_NAME", "api.ate-system.svc"),
-		caFile:      env("ATE_API_CA", d.caFile), // same servicedns signer as the router
-		tokenFile:   env("ATE_API_TOKEN", "/var/run/ate-api/token"),
-		templateDir: env("WORKSPACE_TEMPLATE_DIR", "/etc/workspace-gateway"),
-		egressFile:  env("WORKSPACE_EGRESS_POLICY", "/etc/workspace-gateway/egress-policy.yaml"),
-		image:       os.Getenv("WORKSPACE_IMAGE"),
-		pairPort:    pairPort,
-		pair:        &http.Client{Transport: &http.Transport{DialContext: d.DialContext}, Timeout: 2 * time.Minute},
-		pollEvery:   2 * time.Second,
+	prov, err := provisionerFromEnv(d)
+	if err != nil {
+		slog.Error("provisioner", "err", err)
+		os.Exit(2)
+	}
+	box, err := sealed.Load(env("ENCRYPTION_KEYS", "/var/run/encryption/keys"))
+	if err != nil {
+		slog.Error("encryption keys", "err", err)
+		os.Exit(2)
+	}
+	reg, id, err := registryFromEnv(context.Background())
+	if err != nil {
+		slog.Error("registry", "err", err)
+		os.Exit(1)
+	}
+	pool := reg.db
+	defer pool.Close()
+	if err := db.Migrate(context.Background(), pool, db.Roles{Credentials: os.Getenv("DB_CREDENTIALS_ROLE"),
+		SSH: os.Getenv("DB_SSH_ROLE"), Bedrock: os.Getenv("DB_BEDROCK_ROLE")}); err != nil {
+		slog.Error("database migration", "err", err)
+		os.Exit(1)
 	}
 	d.revert = prov.Revert
 	g := newGateway(env("EMAIL_HEADER", "X-Forwarded-Email"), reg, prov, port, d)
+	g.team = id
 	g.waker = prov // waking.go: wake suspended workspaces with a status page instead of a held request
 	g.templateDir = prov.templateDir
 	g.liveTemplate = func(ctx context.Context, ref actorRef) (string, error) {
@@ -168,65 +205,52 @@ func main() {
 		os.Exit(2)
 	}
 	g.admins = parseAdminGroups(env("ADMIN_GROUPS", defaultAdminGroups))
+	g.signIn = parseAdminGroups(os.Getenv("SIGN_IN_GROUPS"))
 	g.multi = parseAdminGroups(env("MULTI_WORKSPACE_GROUPS", defaultMultiWorkspaceGroups))
 	if v := os.Getenv("PROMETHEUS_URL"); v != "" {
-		prom, err := newPromClient(v)
+		prom, err := newPromClient(v, id, env("POD_NAMESPACE", "default"))
 		if err != nil {
 			slog.Error("prometheus", "err", err)
 			os.Exit(2)
 		}
 		g.resources = newResourceSource(prom)
+		if err := json.Unmarshal([]byte(env("NODE_USD_PER_HOUR", "{}")), &g.resources.nodeUSDPerHour); err != nil {
+			slog.Error("bad NODE_USD_PER_HOUR", "err", err)
+			os.Exit(2)
+		}
 	}
-	if os.Getenv("GITHUB_TOKEN_KMS_KEY") != "" && os.Getenv("PUBLIC_URL") != "" {
-		gh, err := setupGitHub(cfg, os.Getenv("GITHUB_APP_SECRET_DIR"))
-		if err != nil {
+	if os.Getenv("PUBLIC_URL") != "" {
+		if g.github, err = setupGitHub(pool, box, os.Getenv("GITHUB_APP_SECRET_DIR")); err != nil {
 			slog.Error("github", "err", err)
 			os.Exit(1)
 		}
-		g.github = gh
 	}
-	// Bob and Kiro API keys and SSH authorized_keys share the GitHub token KMS key with distinct encryption-context
-	// purposes (bob-api-key, kiro-api-key: Encrypt only; ssh-authorized-keys: Encrypt+Decrypt; IAM in github.tf).
-	if k := os.Getenv("GITHUB_TOKEN_KMS_KEY"); k != "" {
-		ddbClient := dynamodb.NewFromConfig(cfg)
-		kmsClient := kms.NewFromConfig(cfg)
-		g.bob = &awsAPIKeys{kind: bobAPIKey, ddb: ddbClient, kms: kmsClient, table: users, keyID: k}
-		if prov.hasKiroRules() { // absent on clusters without github-credential-provider
-			g.kiro = &awsAPIKeys{kind: kiroAPIKey, ddb: ddbClient, kms: kmsClient, table: users, keyID: k}
-		}
-		if prov.hasOpenRouterRules() { // absent on clusters without github-credential-provider
-			g.openrouter = &awsAPIKeys{kind: openrouterAPIKey, ddb: ddbClient, kms: kmsClient, table: users, keyID: k}
-		}
-		if prov.hasAnthropicRules() { // absent on clusters without github-credential-provider
-			g.anthropic = &awsAPIKeys{kind: anthropicAPIKey, ddb: ddbClient, kms: kmsClient, table: users, keyID: k}
-		}
-		if prov.hasOpenAIRules() { // absent on clusters without github-credential-provider
-			g.openai = &awsAPIKeys{kind: openaiAPIKey, ddb: ddbClient, kms: kmsClient, table: users, keyID: k}
-		}
-		g.sshKeys = &awsSSHKeyStore{ddb: ddbClient, kms: kmsClient, table: users, keyID: k, now: time.Now}
-		g.fetchGHKeys = newGitHubKeyFetcher("https://api.github.com", nil)
-		g.actorRunning = func(ctx context.Context, ref actorRef) (bool, error) {
-			st, err := prov.ActorState(ctx, ref)
-			return st == ateapi.ActorState_ACTOR_STATE_RUNNING, err
-		}
-		if g.github != nil {
-			g.github.onConnect = func(user, _ string) {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				ws, err := reg.LookupUser(ctx, user)
-				if err != nil || ws == nil || ws.Status != statusReady || !ws.SSHGitHubPull {
-					return
-				}
-				cfg, err := g.sshKeys.LoadSSHKeys(ctx, ws.User)
-				if err != nil {
-					return
-				}
-				manual, err := ValidateAuthorizedKeys(strings.Join(cfg.ManualKeys, "\n"))
-				if err != nil {
-					return
-				}
-				_, _, _, _ = g.syncSSHKeysToWorkspace(ctx, ws, manual, true, true)
+	keys := func(kind string) apiKeyStore { return &pgAPIKeys{kind: kind, db: pool, box: box} }
+	g.bob, g.kiro, g.openrouter = keys(sealed.BobKey), keys(sealed.KiroKey), keys(sealed.OpenRouterKey)
+	g.anthropic, g.openai = keys(sealed.AnthropicKey), keys(sealed.OpenAIKey)
+	g.sshKeys = &pgSSHKeyStore{db: pool, box: box, now: time.Now}
+	g.fetchGHKeys = newGitHubKeyFetcher("https://api.github.com", nil)
+	g.actorRunning = func(ctx context.Context, ref actorRef) (bool, error) {
+		st, err := prov.ActorState(ctx, ref)
+		return st == ateapi.ActorState_ACTOR_STATE_RUNNING, err
+	}
+	if g.github != nil {
+		g.github.onConnect = func(user, _ string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			ws, err := reg.LookupUser(ctx, user)
+			if err != nil || ws == nil || ws.Status != statusReady || !ws.SSHGitHubPull {
+				return
 			}
+			cfg, err := g.sshKeys.LoadSSHKeys(ctx, ws.User)
+			if err != nil {
+				return
+			}
+			manual, err := ValidateAuthorizedKeys(strings.Join(cfg.ManualKeys, "\n"))
+			if err != nil {
+				return
+			}
+			_, _, _, _ = g.syncSSHKeysToWorkspace(ctx, ws, manual, true, true)
 		}
 	}
 	// Who may use SSH, and where (ssh_policy.go). The SSH gateway itself is another Deployment (ssh_gateway.go).
@@ -237,18 +261,14 @@ func main() {
 	g.sshHost, g.sshPort, g.sshPolicy = os.Getenv("SSH_HOST"), env("SSH_PORT", "22"), reg
 	// Unset until the VPC-level VPN gives the apps a private path to workspaces.
 	g.appHost = os.Getenv("APP_WORKSPACE_HOST")
-	// /quark8s/admin (admin.go) always runs; it reads bedrock-finops-proxy's tables too when both are set.
-	ledgerTable, spendTable := os.Getenv("LEDGER_TABLE"), os.Getenv("REALTIME_TABLE")
-	if ledgerTable == "" || spendTable == "" {
-		ledgerTable, spendTable = "", ""
-	}
+	// /quark8s/admin (admin.go) always runs; it shows Bedrock spend too with the slipway-bedrock add-on.
 	dl, err := strconv.ParseFloat(env("DEFAULT_DAILY_LIMIT_USD", "10"), 64)
 	if err != nil {
 		slog.Error("bad DEFAULT_DAILY_LIMIT_USD")
 		os.Exit(2)
 	}
-	g.admin = &adminSource{ddb: dynamodb.NewFromConfig(cfg), users: users, reqs: reqs, ledger: ledgerTable, realtime: spendTable,
-		cap: limit, defaultLimit: dl, now: time.Now, templateDir: prov.templateDir, actor: prov.Actor}
+	g.admin = &adminSource{db: pool, bedrock: os.Getenv("BEDROCK_ENABLED") == "true",
+		cap: reg.limit, defaultLimit: dl, now: time.Now, templateDir: prov.templateDir, actor: prov.Actor}
 
 	idle, err := idleFromEnv()
 	if err != nil {
@@ -258,14 +278,13 @@ func main() {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	// The controller always runs: with idle suspend off it still suspends evicted workspaces (idle.go).
-	rt := os.Getenv("REALTIME_TABLE")
 	if idle.def > 0 {
 		g.idle = &idle
 	}
 	host, _ := os.Hostname()
 	ctl := &idleController{cfg: idle, actors: prov, log: g.log, holder: host, now: time.Now,
-		store: &ddbIdleStore{ddb: dynamodb.NewFromConfig(cfg), users: users, realtime: rt, now: time.Now}}
-	if g.sshKeys != nil && g.sshMode != sshDisabled {
+		store: &pgIdleStore{db: pool, team: id, now: time.Now}}
+	if g.sshMode != sshDisabled {
 		ctl.onAwake = g.pushSSHKeysOnWake
 	}
 	ctlDone := make(chan struct{})
@@ -289,8 +308,8 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	}()
-	slog.Info("listening", "addr", srv.Addr, "router", d.addr, "workspace_cap", limit, "email_header", g.emailHeader,
-		"github", g.github != nil, "bob_keys", g.bob != nil, "kiro_keys", g.kiro != nil, "app_host", g.appHost, "ssh_access", g.sshMode,
+	slog.Info("listening", "addr", srv.Addr, "router", d.addr, "team", id, "workspace_cap", reg.limit, "email_header", g.emailHeader,
+		"github", g.github != nil, "app_host", g.appHost, "ssh_access", g.sshMode,
 		"id_token_enforce", g.idToken.enforce, "idle_timeout", idle.def, "idle_timeout_max", idle.max, "sso_stale_after", idle.ssoStaleAfter)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("serve", "err", err)

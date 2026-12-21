@@ -2,8 +2,8 @@
 # - go: gofmt, go vet and race tests for each service module
 # - python: pre-commit (ruff check/format, yaml, whitespace, secret scanning) and the unit tests
 # - terraform: fmt and validate (no backend, so no state or credentials)
-# - kubernetes: every kustomization renders
-# - containers: each service Containerfile builds (skipped when nothing under services/<service> or this file changed)
+# - kubernetes: every kustomization and both Helm charts render, and the charts refuse bad values
+# - containers: each service Containerfile builds (skipped when neither it, services/shared nor this file changed)
 # - lint: Containerfiles (hadolint), workflows (actionlint), entrypoint shell syntax
 # Image builds and smoke tests stay in ci-workspace-image-build; deploys stay in the justfile.
 name: ci
@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [workspace-gateway, bedrock-finops-proxy, github-credential-provider]
+        service: [shared, workspace-gateway, bedrock-finops-proxy, github-credential-provider]
     defaults:
       run:
         working-directory: services/${{ matrix.service }}
@@ -67,8 +67,20 @@ jobs:
             "https://github.com/golangci/golangci-lint/releases/download/v$v/golangci-lint-$v-linux-amd64.tar.gz" "$RUNNER_TEMP/golangci-lint.tgz"
           tar -xzf "$RUNNER_TEMP/golangci-lint.tgz" -C "$RUNNER_TEMP" --strip-components=1 "golangci-lint-$v-linux-amd64/golangci-lint"
           "$RUNNER_TEMP/golangci-lint" run --config ../../.golangci.yml ./...
+      # The tests that need PostgreSQL skip without TEST_DATABASE_URL. Each job has its own container, on a free port.
+      - name: Start PostgreSQL
+        id: db
+        run: |
+          id=$(../../scripts/test-db.sh start)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "TEST_DATABASE_URL=$(../../scripts/test-db.sh url "$id")" >> "$GITHUB_ENV"
       - name: Run tests with the race detector
         run: go test -race -count=1 ./...
+      - name: Stop PostgreSQL
+        if: always() && steps.db.outputs.id != ''
+        env:
+          ID: ${{ steps.db.outputs.id }}
+        run: ../../scripts/test-db.sh stop "$ID"
       - name: Test workspace web routing and origin policy
         if: matrix.service == 'workspace-gateway'
         working-directory: images/base/editor/proxy
@@ -92,9 +104,9 @@ jobs:
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
-      # Terraform and Go hooks need their binaries; the terraform and go jobs cover them.
+      # Terraform, Go and chart hooks need their binaries; the terraform, go and kubernetes jobs cover them.
       - name: Run pre-commit on all files
-        run: SKIP=terraform_fmt,terraform_validate,gofmt uvx pre-commit run --all-files --show-diff-on-failure
+        run: SKIP=terraform_fmt,terraform_validate,gofmt,charts uvx pre-commit run --all-files --show-diff-on-failure
       - name: Scan Git history for secrets
         run: uvx pre-commit run gitleaks-history --hook-stage manual --all-files
 
@@ -128,11 +140,6 @@ jobs:
           terraform -chdir=infra/terraform/envs/eks-quark8s-1 init -backend=false -input=false
           terraform -chdir=infra/terraform/envs/eks-quark8s-1 validate
           terraform -chdir=infra/terraform/envs/eks-quark8s-1 test
-      - name: Validate and test the eks-quark8s-min-1 environment
-        run: |
-          terraform -chdir=infra/terraform/envs/eks-quark8s-min-1 init -backend=false -input=false
-          terraform -chdir=infra/terraform/envs/eks-quark8s-min-1 validate
-          terraform -chdir=infra/terraform/envs/eks-quark8s-min-1 test
 
   kubernetes:
     name: Kubernetes manifests
@@ -152,26 +159,25 @@ jobs:
           images/base/scripts/fetch-verified.sh \
             "https://github.com/yannh/kubeconform/releases/download/v$v/kubeconform-linux-amd64.tar.gz" "$RUNNER_TEMP/kubeconform.tgz"
           tar -xzf "$RUNNER_TEMP/kubeconform.tgz" -C "$RUNNER_TEMP" kubeconform
-      # workspace-gateway pulls templates from ../../workspaces, as `just gateway-deploy` does.
-      # k8s/substrate/overlay is copied into the upstream checkout by install_substrate.py, so it can't render alone.
-      - name: Render and validate every platform kustomization
+      - name: Install uv for the chart tests
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install helm
+        env:
+          HELM_VERSION: "4.3.3"
+        run: .github/scripts/install-helm.sh
+      # k8s/substrate/overlay is copied into the upstream checkout by slipway_platform.py, so it can't render alone.
+      - name: Render and validate every kustomization
         run: |
-          for dir in k8s/platform/*/; do
+          for dir in k8s/platform/*/ website/; do
             [ -f "$dir/kustomization.yaml" ] || continue
             echo "::group::$dir"
-            kubectl kustomize --load-restrictor LoadRestrictionsNone "$dir" \
-              | "$RUNNER_TEMP/kubeconform" -strict -ignore-missing-schemas -summary
+            kubectl kustomize "$dir" | "$RUNNER_TEMP/kubeconform" -strict -ignore-missing-schemas -summary
             echo "::endgroup::"
           done
-      # The local kind overlays (scripts/kind.py) patch the platform manifests, so a platform change can break them.
-      - name: Render and validate the kind overlays
-        run: |
-          for dir in k8s/kind/base k8s/kind/ssh; do
-            echo "::group::$dir"
-            kubectl kustomize --load-restrictor LoadRestrictionsNone "$dir" \
-              | "$RUNNER_TEMP/kubeconform" -strict -ignore-missing-schemas -summary
-            echo "::endgroup::"
-          done
+      - name: Lint, render and validate the charts
+        env:
+          KUBECONFORM: ${{ runner.temp }}/kubeconform
+        run: scripts/chart_test.py
 
   # Builds each service image so base-image bumps (hi/go, hi/static, hi/python) are tested before merge.
   # The workspace images under images/ are multi-GB and stay in ci-workspace-image-build.
@@ -183,9 +189,6 @@ jobs:
       fail-fast: false
       matrix:
         service: [workspace-gateway, bedrock-finops-proxy, github-credential-provider]
-    defaults:
-      run:
-        working-directory: services/${{ matrix.service }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -193,7 +196,7 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
           fetch-depth: 0 # the diff below needs the base commit
-      # The build context is services/<service>, so only a change there (or to this workflow) can change the build.
+      # The build copies services/<service> and services/shared, so only a change there (or to this workflow) can change it.
       # Anything we can't diff (workflow_call, workflow_dispatch, a new branch) builds.
       - name: Decide whether this service's build inputs changed
         id: changed
@@ -204,12 +207,14 @@ jobs:
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "build=true" >> "$GITHUB_OUTPUT"; echo "No base commit to diff against; building."; exit 0
           fi
-          changed=$(git diff --name-only "$BASE...HEAD" -- . ../../.github/workflows/ci.yml)
+          changed=$(git diff --name-only "$BASE...HEAD" -- "services/$SERVICE" services/shared .github/workflows/ci.yml)
           if [ -n "$changed" ]; then echo "build=true" >> "$GITHUB_OUTPUT"; printf 'Changed:\n%s\n' "$changed"
-          else echo "build=false" >> "$GITHUB_OUTPUT"; echo "::notice::services/$SERVICE unchanged; skipping its build"; fi
+          else echo "build=false" >> "$GITHUB_OUTPUT"; echo "::notice::services/$SERVICE and services/shared unchanged; skipping its build"; fi
       - name: Build the Containerfile
         if: steps.changed.outputs.build == 'true'
-        run: docker build -f Containerfile -t "ci/${{ matrix.service }}" .
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: docker build -f "services/$SERVICE/Containerfile" -t "ci/$SERVICE" services
 
   lint:
     name: Containerfiles, workflows, shell

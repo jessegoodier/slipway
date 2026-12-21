@@ -5,13 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"shared/db/dbtest"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 // fakeProm answers instant queries from answers, and every range query about workspaces with one series.
@@ -47,7 +46,7 @@ func (f *fakeProm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case strings.Contains(q, "ate_actor_stats_"):
-		result = `{"metric":{"ate_template_atespace":"u-jane","persona":"base"},"values":[[` + r.PostForm.Get("start") + `,"2"],[` + r.PostForm.Get("end") + `,"NaN"]]}`
+		result = `{"metric":{"ate_template_atespace":"acme-u-jane","persona":"base"},"values":[[` + r.PostForm.Get("start") + `,"2"],[` + r.PostForm.Get("end") + `,"NaN"]]}`
 	}
 	_, _ = w.Write([]byte(`{"status":"success","data":{"result":[` + result + `]}}`))
 }
@@ -57,16 +56,17 @@ func resourcesGateway(t *testing.T, f *fakeProm) *gateway {
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	g := newGateway("X-Forwarded-Email", newMemRegistry(nil), &fakeProv{}, 8080, nil)
-	g.admin = &adminSource{ddb: &fakeAdminDDB{users: []map[string]types.AttributeValue{
-		{"pk": s("USER#jane"), "email": s("jane@example.org"), "ws_atespace": s("u-jane"), "ws_actor": s("workspace"), "ws_status": s("ready"), "persona": s("base")},
-		{"pk": s("WS#jane#second"), "user": s("jane"), "name": s("second"), "persona": s("base"), "ws_status": s("ready")},
-		{"pk": s("WS#jane#eng"), "user": s("jane"), "name": s("eng"), "persona": s("engineering"), "ws_status": s("ready")},
-	}}, realtime: "realtime", ledger: "ledger", now: time.Now, templateDir: "../../k8s/workspaces"}
-	prom, err := newPromClient(srv.URL + "/")
+	pool := dbtest.New(t)
+	seedUser(t, pool, "jane")
+	seedExtra(t, pool, "jane", "second", "base")
+	seedExtra(t, pool, "jane", "eng", "engineering")
+	g.admin = &adminSource{db: pool, bedrock: true, now: time.Now, templateDir: testTemplates}
+	prom, err := newPromClient(srv.URL+"/", "acme", "slipway-acme")
 	if err != nil {
 		t.Fatal(err)
 	}
 	g.resources = newResourceSource(prom)
+	g.resources.nodeUSDPerHour = map[string]float64{"r7a.4xlarge": 1.2172}
 	return g
 }
 
@@ -171,9 +171,9 @@ func TestResourcesWorkspaces(t *testing.T) {
 		return `{"metric":{"ate_template_atespace":"` + space + `","persona":"` + persona + `","node":"n1"},"value":[0,"` + v + `"]}`
 	}
 	f := &fakeProm{answers: map[string]string{
-		"persona, node) (":        row("u-jane", "base", "100"),
-		"quantile_over_time(0.95": row("u-jane", "base", "90"),
-		"ate_actor_crashes_total": row("u-gone", "base", "1"),
+		"persona, node) (":        row("acme-u-jane", "base", "100"),
+		"quantile_over_time(0.95": row("acme-u-jane", "base", "90"),
+		"ate_actor_crashes_total": row("acme-u-gone", "base", "1"),
 	}}
 	g := resourcesGateway(t, f)
 	var d workspacesData

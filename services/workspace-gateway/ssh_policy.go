@@ -4,22 +4,19 @@ package main
 // store is pure. The settings page shows the decision; ssh_gateway.go enforces it.
 //
 //   Deployment: SSH_ACCESS is how the SSH gateway is reached: public, vpn, tailscale, or disabled.
-//   Group:      admins turn SSH off for an SSO group (META#ssh groups_off). Not listed: on.
-//   User:       admins set one person on or off (USER#<id> ssh_access), which beats their groups. Not set: groups decide.
+//   Group:      admins turn SSH off for an SSO group (ssh_groups_off). Not listed: on.
+//   User:       admins set one person on or off (users.ssh_access), which beats their groups. Not set: groups decide.
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/jackc/pgx/v5"
 )
 
 type sshMode string
@@ -111,8 +108,6 @@ func sshTarget(host string, port uint32) (name string, ok bool) {
 
 // --- Where the switches are stored, and the admin form that sets them ---
 
-const sshPolicyKey = "META#ssh"
-
 type sshPolicyStore interface {
 	SSHGroupsOff(ctx context.Context) (map[string]bool, error)
 	SetSSHGroup(ctx context.Context, group string, on bool) error
@@ -120,43 +115,28 @@ type sshPolicyStore interface {
 	SetSSHUser(ctx context.Context, user, setting string) error
 }
 
-func stringSet(item map[string]types.AttributeValue, k string) map[string]bool {
-	out := map[string]bool{}
-	if v, ok := item[k].(*types.AttributeValueMemberSS); ok {
-		for _, e := range v.Value {
-			out[e] = true
-		}
-	}
-	return out
-}
-
-func (d *ddbRegistry) SSHGroupsOff(ctx context.Context) (map[string]bool, error) {
-	out, err := d.ddb.GetItem(ctx, &dynamodb.GetItemInput{TableName: &d.users, Key: key(sshPolicyKey), ConsistentRead: aws.Bool(true)})
+func (d *pgRegistry) SSHGroupsOff(ctx context.Context) (map[string]bool, error) {
+	rows, err := d.db.Query(ctx, `SELECT group_name FROM ssh_groups_off`)
 	if err != nil {
 		return nil, err
 	}
-	return stringSet(out.Item, "groups_off"), nil
+	out := map[string]bool{}
+	var group string
+	_, err = pgx.ForEachRow(rows, []any{&group}, func() error { out[group] = true; return nil })
+	return out, err
 }
 
-func (d *ddbRegistry) SetSSHGroup(ctx context.Context, group string, on bool) error {
-	expr := "ADD groups_off :g"
+func (d *pgRegistry) SetSSHGroup(ctx context.Context, group string, on bool) error {
+	sql := `INSERT INTO ssh_groups_off (group_name) VALUES ($1) ON CONFLICT DO NOTHING`
 	if on {
-		expr = "DELETE groups_off :g"
+		sql = `DELETE FROM ssh_groups_off WHERE group_name = $1`
 	}
-	_, err := d.ddb.UpdateItem(ctx, &dynamodb.UpdateItemInput{TableName: &d.users, Key: key(sshPolicyKey), UpdateExpression: &expr,
-		ExpressionAttributeValues: map[string]types.AttributeValue{":g": &types.AttributeValueMemberSS{Value: []string{group}}}})
+	_, err := d.db.Exec(ctx, sql, group)
 	return err
 }
 
-func (d *ddbRegistry) SetSSHUser(ctx context.Context, user, setting string) error {
-	in := &dynamodb.UpdateItemInput{TableName: &d.users, Key: key("USER#" + user),
-		UpdateExpression: aws.String("REMOVE ssh_access"), ConditionExpression: aws.String("attribute_exists(email)")}
-	if setting != sshUserInherit {
-		in.UpdateExpression = aws.String("SET ssh_access = :v")
-		in.ExpressionAttributeValues = map[string]types.AttributeValue{":v": s(setting)}
-	}
-	_, err := d.ddb.UpdateItem(ctx, in)
-	return err
+func (d *pgRegistry) SetSSHUser(ctx context.Context, user, setting string) error {
+	return one(ctx, d.db, `UPDATE users SET ssh_access = $2 WHERE id = $1`, user, setting)
 }
 
 // sshDenied is why email (ws: their workspace, nil before they have one) may not use SSH; "" when they may. An
@@ -179,10 +159,6 @@ func (g *gateway) sshDenied(ctx context.Context, ws *workspace, groups string) s
 
 const sshAccessPath = groupsPath + "/ssh" // POST, from the Groups page
 
-// sshGroupName is a group SSH can be switched for: only quark8s_* groups are recorded (storedGroups), so a switch on
-// any other would silently do nothing.
-var sshGroupName = regexp.MustCompile(`^quark8s_[A-Za-z0-9_.-]{1,100}$`)
-
 // saveSSHAccess is the Groups page's SSH switches: group=<name> or user=<id>, and access=on|off (or "", a user only).
 // serveAdmin has checked that the caller is an admin.
 func (g *gateway) saveSSHAccess(w http.ResponseWriter, r *http.Request, email string) {
@@ -194,7 +170,7 @@ func (g *gateway) saveSSHAccess(w http.ResponseWriter, r *http.Request, email st
 	e := requestLog{Email: email, Action: "ssh-access", Result: "ok"}
 	var err error
 	switch {
-	case sshGroupName.MatchString(group) && user == "" && (access == sshUserOn || access == sshUserOff):
+	case group != "" && g.recordsGroup(group) && user == "" && (access == sshUserOn || access == sshUserOff):
 		e.Detail = "group " + group + ": " + access
 		err = g.sshPolicy.SetSSHGroup(r.Context(), group, access == sshUserOn)
 	case group == "" && dnsLabel.MatchString(user) && (access == sshUserOn || access == sshUserOff || access == sshUserInherit):

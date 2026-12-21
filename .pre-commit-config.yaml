@@ -17,6 +17,7 @@ repos:
     hooks:
       - id: check-yaml
         args: [--allow-multiple-documents]
+        exclude: ^charts/[^/]+/templates/  # Go templates; the charts hook renders them
       # Malformed tool config (Quark/Bob/Kiro policy, Codex config.toml) otherwise only fails the slow image build.
       - id: check-json
       - id: check-toml
@@ -42,10 +43,17 @@ repos:
     hooks:
       - id: python-selftests
         name: Python setup self-tests
-        entry: bash -ec 'scripts/install.py selftest && scripts/kind.py selftest && scripts/github_app_secret.py selftest && scripts/render_platform_config.py selftest'
+        entry: bash -ec 'scripts/install.py selftest && scripts/kind.py selftest && scripts/github_app_secret.py selftest && scripts/slipway_platform.py selftest && scripts/team_state.py selftest && scripts/image-pin.py selftest'
         language: system
         pass_filenames: false
-        files: ^(scripts/|\.env-template$|\.pre-commit-config\.yaml$)
+        files: ^(scripts/|charts/|platform\.example\.yaml$|\.env-template$|\.pre-commit-config\.yaml$)
+      # Needs helm. CI's kubernetes job runs it with kubeconform as well.
+      - id: charts
+        name: Charts render, and refuse bad values
+        entry: scripts/chart_test.py
+        language: system
+        pass_filenames: false
+        files: ^(charts/|scripts/(chart_test|slipway_platform)\.py$|\.pre-commit-config\.yaml$)
       # Pins are only as good as their agreement: the Substrate release (k8s/substrate/release.json) with the worker
       # pools, the Terraform tag and the vendored files, and images/base/scripts/sha256sums.txt with every pinned download.
       - id: pinned-artifacts
@@ -53,7 +61,7 @@ repos:
         entry: bash -ec 'scripts/substrate-bump.py selftest && scripts/image-checksums.py selftest && scripts/image-bump-tools.py selftest'
         language: system
         pass_filenames: false
-        files: ^(scripts/(substrate|image-checksums|image-bump)|k8s/substrate/|k8s/(workspaces|kind/base)/workerpool\.yaml$|infra/terraform/envs/[^/]+/variables\.tf$|images/[^/]+/mise\.toml$|images/base/(Containerfile|scripts/)|services/github-credential-provider/credprovider/|\.github/workflows/ci\.yml$|\.pre-commit-config\.yaml$)
+        files: ^(scripts/(substrate|image-checksums|image-bump)|k8s/substrate/|infra/terraform/envs/[^/]+/variables\.tf$|images/[^/]+/mise\.toml$|images/base/(Containerfile|scripts/)|services/github-credential-provider/credprovider/|\.github/workflows/ci\.yml$|\.pre-commit-config\.yaml$)
       - id: python-workspace-tests
         name: Python workspace tests
         entry: python3 -m unittest discover -s images/base/tests -v

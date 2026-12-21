@@ -4,11 +4,15 @@
 # dependencies = [
 #     "boto3[crt]>=1.44.20",  # crt: needed for `aws login` (login_session) profiles
 #     "awscrt>=0.38.0",
+#     "pyyaml>=6.0.4",
 #     "rich>=15.0.0",
 # ]
 # ///
 
-"""Install the pinned Agent Substrate release (k8s/substrate/release.json; gVisor only) on the eks-quark8s-1 EKS cluster.
+"""Install the pinned Agent Substrate release (k8s/substrate/release.json; gVisor only) on an EKS cluster from infra/terraform.
+
+`scripts/slipway_platform.py up` runs this when platform.yaml has substrate.installer: aws, and then registers the teams. On any
+other cluster that script installs Substrate itself.
 
 1. Fresh-clones upstream at the pinned commit into a new temp dir (refusing any other HEAD), applies
    k8s/substrate/patches/ate-setup-aws.patch and copies k8s/substrate/overlay/aws
@@ -21,8 +25,8 @@
 5. Fails unless every Substrate image running in ate-system is the digest release.json pins: ate-setup resolves the
    tag itself, so a tag moved in ECR or ghcr would otherwise install unnoticed.
 
-Prereqs: go, git, kubectl, terraform; RDS already bootstrapped
-(scripts/bootstrap_substrate_db.py). Re-running is safe (ate-setup is idempotent).
+Prereqs: go, git, kubectl, terraform; with substrate_database = rds, the database already bootstrapped
+(scripts/bootstrap_substrate_db.py); with bundled, StorageClass gp3. Re-running is safe (ate-setup is idempotent).
 """
 
 import argparse
@@ -37,6 +41,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import boto3
+import slipway_platform
 import substrate_release
 from rich.console import Console
 
@@ -46,22 +51,6 @@ ROOT = Path(__file__).resolve().parent.parent
 SUBSTRATE = ROOT / "k8s/substrate"
 RELEASE = substrate_release.load()
 UPSTREAM, COMMIT = substrate_release.UPSTREAM, RELEASE.commit
-# Clients atenet-router lets reach actors: `kubectl ate proxy` (counter demo, ws-open), workspace-gateway and the SSH gateway.
-INGRESS_SPIFFE_IDS = [
-    "spiffe://cluster.local/ns/ate-system/sa/atenet-client",
-    "spiffe://cluster.local/ns/agent-system/sa/workspace-gateway",
-    "spiffe://cluster.local/ns/agent-system/sa/ssh-gateway",
-]
-
-# atenet-egress's only credential provider: GitHub App user tokens (services/github-credential-provider). `name` is the
-# host of the ate-secret:// URIs in k8s/workspaces/egress-policy.yaml; the gateway expects the address host as the SAN
-# of the provider's servicedns cert. Changing this rolls atenet-egress (open egress connections drop; actors don't restart).
-CREDENTIAL_PROVIDER = {
-    "name": "github.quark8s.internal",
-    "address": "github-credential-provider.agent-system.svc:50051",
-}
-# ate-setup refuses a deploy that leaves this unset. Without GitHub there is no provider to dial.
-CREDENTIAL_PROVIDER_OFF = {"enabled": False}
 
 
 def run(
@@ -88,8 +77,9 @@ def run(
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--profile", default="default")
-    p.add_argument("--region", default="us-east-1")
+    p.add_argument("--teams", nargs="+", required=True, metavar="TEAM", help="every team id on the cluster")
+    p.add_argument("--profile", default=os.environ.get("AWS_PROFILE", "default"))
+    p.add_argument("--region", default=os.environ.get("AWS_REGION", "us-east-1"))
     p.add_argument("--context", default="eks-quark8s-1")
     p.add_argument("--tf-dir", default=str(ROOT / "infra/terraform/envs/eks-quark8s-1"))
     p.add_argument(
@@ -97,9 +87,8 @@ def main() -> int:
         help="reuse this existing checkout (already patched) instead of a fresh clone",
     )
     p.add_argument("--rollout-timeout", default="10m")
-    p.add_argument("--minimal", action="store_true", help="use bundled PostgreSQL on EBS")
-    p.add_argument("--without-github", action="store_true", help="skip the GitHub credential provider")
     a = p.parse_args()
+    teams = tuple(slipway_platform.Team(t) for t in a.teams)
 
     env0 = {
         **os.environ,
@@ -144,16 +133,18 @@ def main() -> int:
     dst = work / "manifests/ate-install/aws"
     run(["rm", "-rf", str(dst)])
     run(["cp", "-R", str(SUBSTRATE / "overlay/aws"), str(dst)])
+    for f in dst.rglob("*.yaml"):
+        f.write_text(f.read_text().replace("SUBSTRATE_AWS_REGION", a.region))
 
-    # Throwaway Docker credentials for ECR. The other minimal registry modes pull the upstream public release.
+    # Throwaway Docker credentials for the ECR mirror. Without it the images come from ghcr.io, which needs none.
     docker_config = tempfile.TemporaryDirectory(prefix="substrate-docker-")
     dcfg = Path(docker_config.name)
-    if tfo.get("image_registry", "ecr") == "ecr":
+    if tfo["enable_ecr"]:
         tok = sess.client("ecr").get_authorization_token()["authorizationData"][0]["authorizationToken"]
         (dcfg / "config.json").write_text(json.dumps({"auths": {tfo["ecr_registry"]: {"auth": tok}}}))
     env = {**env0, "DOCKER_CONFIG": str(dcfg)}
     postgres_args = []
-    if a.minimal:
+    if tfo["substrate_database"] == "bundled":
         # No explicit DSN makes ate-setup deploy its bundled certificate-authenticated database.
         for key in list(env):
             if key.startswith("ATE_API_POSTGRES_"):
@@ -163,7 +154,7 @@ def main() -> int:
         if text.count("storage: 500Gi") != 1:
             raise SystemExit("The bundled PostgreSQL PVC size changed upstream")
         postgres.write_text(text.replace("storage: 500Gi", "storage: 20Gi"))
-        postgres_args = ["--ateapi-postgres-storage-class", "minimal-postgres"]
+        postgres_args = ["--ateapi-postgres-storage-class", "gp3"]
     else:
         ca = dcfg / "rds-ca.pem"
         ca.write_bytes(urllib.request.urlopen(tfo["rds_ca_bundle_url"], timeout=30).read())
@@ -202,12 +193,9 @@ def main() -> int:
             tfo["cluster_oidc_issuer_url"],
             *postgres_args,
             "--ingress-allowed-spiffe-ids",
-            ",".join(INGRESS_SPIFFE_IDS),
+            slipway_platform.ingress_spiffe_ids(teams),
             "--credential-provider",
-            json.dumps(
-                CREDENTIAL_PROVIDER_OFF if a.without_github else CREDENTIAL_PROVIDER,
-                separators=(",", ":"),
-            ),
+            slipway_platform.credential_providers(teams),
             "--rollout-timeout",
             a.rollout_timeout,
             "deploy",

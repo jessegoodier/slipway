@@ -1,0 +1,188 @@
+{{- $v := .Values }}
+# Default deny, then one policy per workload naming its peers. This is the boundary between teams: no rule here admits or
+# reaches another team's namespace.
+#
+#   oauth2-proxy               from the route's pods; to workspace-gateway and the issuer
+#   workspace-gateway          from oauth2-proxy; to atenet-router, ate-api, Prometheus, postgres, the issuer and GitHub
+#   github-credential-provider from atenet-egress; to postgres and GitHub
+#   ssh-gateway                from ssh.from; to atenet-router and postgres
+#   postgres                   from the services above and postgres-backup; to nothing
+#   postgres-backup            to postgres
+#
+# None may reach the Kubernetes API. Kubelet probes come from the node, which CNIs admit.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+---
+# It trusts the identity headers it gets on :8080, so only oauth2-proxy may reach it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspace-gateway
+spec:
+  podSelector:
+    matchLabels: { app: workspace-gateway }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: oauth2-proxy }
+      ports:
+        - { port: 8080, protocol: TCP }
+  egress:
+    {{- include "slipway.toRouter" . | nindent 4 }}
+    # ate-api: provisioning and lifecycle of workspaces.
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ate-system }
+          podSelector:
+            matchLabels: { app: ate-api-server }
+      ports:
+        - { port: 443, protocol: TCP }
+    {{- if $v.gateway.prometheusUrl }}
+    - to:
+        {{- toYaml $v.network.prometheus | nindent 8 }}
+      ports:
+        - { port: 9090, protocol: TCP }
+    {{- end }}
+    {{- include "slipway.toPostgres" . | nindent 4 }}
+    {{- include "slipway.publicHTTPS" . | nindent 4 }}
+    {{- with $v.network.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+# It holds every user's tokens. It also pins its caller's client certificate to atenet-egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: github-credential-provider
+spec:
+  podSelector:
+    matchLabels: { app: github-credential-provider }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ate-system }
+          podSelector:
+            matchLabels: { app: atenet-egress }
+      ports:
+        - { port: 50051, protocol: TCP }
+  egress:
+    {{- include "slipway.toPostgres" . | nindent 4 }}
+    {{- include "slipway.publicHTTPS" . | nindent 4 }}
+{{- if $v.oauth2Proxy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oauth2-proxy
+spec:
+  podSelector:
+    matchLabels: { app: oauth2-proxy }
+  policyTypes: [Ingress, Egress]
+  {{- if ne $v.route.type "none" }}
+  ingress:
+    - from:
+        {{- toYaml $v.network.routeFrom | nindent 8 }}
+      ports:
+        - { port: 4180, protocol: TCP }
+  {{- end }}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: { app: workspace-gateway }
+      ports:
+        - { port: 8080, protocol: TCP }
+    {{- include "slipway.publicHTTPS" . | nindent 4 }}
+    {{- with $v.network.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- if $v.ssh.enabled }}
+---
+# It takes connections from outside, so it reaches as little as possible: not ate-api, not the internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ssh-gateway
+spec:
+  podSelector:
+    matchLabels: { app: ssh-gateway }
+  policyTypes: [Ingress, Egress]
+  {{- with $v.ssh.from }}
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - { port: 2222, protocol: TCP }
+  {{- end }}
+  egress:
+    {{- include "slipway.toRouter" . | nindent 4 }}
+    {{- include "slipway.toPostgres" . | nindent 4 }}
+{{- end }}
+{{- if $v.postgres.bundled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+spec:
+  podSelector:
+    matchLabels: { app: postgres }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - workspace-gateway
+                  - github-credential-provider
+                  {{- if $v.ssh.enabled }}
+                  - ssh-gateway
+                  {{- end }}
+                  {{- if $v.bedrock.enabled }}
+                  - bedrock-finops-proxy
+                  {{- end }}
+                  {{- if $v.postgres.backup.enabled }}
+                  - postgres-backup
+                  {{- end }}
+      ports:
+        - { port: 5432, protocol: TCP }
+{{- if $v.postgres.backup.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-backup
+spec:
+  podSelector:
+    matchLabels: { app: postgres-backup }
+  policyTypes: [Egress]
+  egress:
+    {{- include "slipway.toPostgres" . | nindent 4 }}
+{{- end }}
+{{- end }}

@@ -1,9 +1,0 @@
-# Which image version (IMAGE_VERSION) each persona template runs: template metadata.name -> version.
-# scripts/image-push.py adds a line whenever it pins a new template; keep the old lines, since workspaces still on an
-# old template are matched by them. The quark8s dashboard uses this with changelog.yaml to show what an update brings.
-workspace-base-v26: 0.3.10
-workspace-bedrock-users-v1: 0.3.10
-workspace-engineering-v13: 0.3.10
-workspace-base-v27: 0.4.13
-workspace-engineering-v14: 0.4.13
-workspace-sre-v1: 0.4.13

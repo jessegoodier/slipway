@@ -6,7 +6,7 @@ package main
 //
 // A workspace behind the latest version can be updated by its owner: Review update opens updatePath, which lists what
 // the update brings and what it does to the workspace, and its confirm button POSTs there. The gateway then does for
-// that one workspace what `scripts/workspace.py migrate` does for all (runUpdate, ateProvisioner.Upgrade), showing
+// that one workspace what `workspace-gateway migrate` does for all (runUpdate, ateProvisioner.Upgrade), showing
 // the updating page meanwhile.
 
 import (
@@ -19,8 +19,7 @@ import (
 )
 
 // defaultUpdateDrain is how long an update waits after marking the workspace updating before it suspends it: every replica's
-// cached ready entry (readyTTL) has expired by then, so no proxied request resumes it mid-update. As GATEWAY_DRAIN_S in
-// scripts/workspace.py.
+// cached ready entry (readyTTL) has expired by then, so no proxied request resumes it mid-update.
 const defaultUpdateDrain = readyTTL + 5*time.Second
 
 // dashboardCard is one workspace on the dashboard and the update page.
@@ -214,7 +213,7 @@ fixes and tool updates without user-facing changes.</div>{{end}}
 
 // card is row with its versions' image versions and update state.
 func (g *gateway) card(row workspaceRow) dashboardCard {
-	c := dashboardCard{workspaceRow: row, Image: g.changes.imageOf(row.Template), LatestImage: g.changes.imageOf(row.Latest)}
+	c := dashboardCard{workspaceRow: row, Image: imageOf(row.Template), LatestImage: imageOf(row.Latest)}
 	if row.Status != statusReady {
 		return c
 	}

@@ -26,7 +26,7 @@ patches:
               - name: ATE_STORAGE_BACKEND
                 value: s3
               - name: AWS_REGION
-                value: us-east-1
+                value: SUBSTRATE_AWS_REGION
             volumes:
             - name: image-credential-provider-bin
               hostPath:

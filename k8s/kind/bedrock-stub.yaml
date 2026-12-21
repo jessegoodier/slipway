@@ -1,0 +1,71 @@
+# Kind only: answers as AWS STS and Bedrock do, so scripts/two_team_test.py can test charts/slipway-bedrock without AWS.
+# STS hands out made-up credentials; every model call is answered "ok" for 1000 tokens in and 1000 out.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bedrock-stub
+data:
+  default.conf: |
+    server {
+      listen 8080;
+      location = / {
+        default_type text/xml;
+        return 200 '<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>stub</AccessKeyId><SecretAccessKey>stub</SecretAccessKey><SessionToken>stub</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>';
+      }
+      location /model/ {
+        default_type application/json;
+        return 200 '{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1000,"output_tokens":1000}}';
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bedrock-stub
+spec:
+  selector:
+    matchLabels: { app: bedrock-stub }
+  template:
+    metadata:
+      labels: { app: bedrock-stub }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: nginx
+          image: nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+          ports: [{ name: http, containerPort: 8080 }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: conf, mountPath: /etc/nginx/conf.d }
+      volumes:
+        - name: conf
+          configMap: { name: bedrock-stub }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bedrock-stub
+spec:
+  selector: { app: bedrock-stub }
+  ports: [{ port: 8080, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bedrock-stub
+spec:
+  podSelector:
+    matchLabels: { app: bedrock-stub }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: bedrock-finops-proxy }
+      ports:
+        - { port: 8080, protocol: TCP }

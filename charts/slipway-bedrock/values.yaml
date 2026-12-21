@@ -1,0 +1,55 @@
+# Installed next to a team's slipway release, in its namespace, which must have bedrock.enabled and bedrock.groups set:
+#
+#   helm upgrade --install slipway-bedrock charts/slipway-bedrock -n slipway-<team> -f <team>-bedrock.yaml
+#
+# The only part of slipway that talks to AWS. See docs/install.md "Bedrock".
+
+image:
+  registry: ghcr.io/jessegoodier/slipway
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+images:
+  bedrock-finops-proxy: {} # repository, tag, digest
+
+replicas: 2
+
+region: us-east-1
+# Model family: its application inference profile. Every call goes through one, so cost is attributed by the profile's tags.
+# A model must also have a price in services/bedrock-finops-proxy/meter.go.
+modelProfiles: {} # claude-sonnet-5-5: arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/abc123
+# Role assumed for each call, with the user's id as a session tag.
+invokerRoleArn: ""
+# Bucket for prompts and answers; empty: not kept.
+promptLogBucket: ""
+# Daily spend per user without a limit of their own. The same as the slipway release's bedrock.defaultDailyLimitUsd.
+defaultDailyLimitUsd: 10
+
+# AWS identity that may assume invokerRoleArn. One of:
+#   secret       existingSecret has access-key-id and secret-access-key (any cluster)
+#   webIdentity  the cluster's OIDC issuer is registered with AWS: set serviceAccount.annotations (IRSA)
+#   podIdentity  EKS Pod Identity: associate ServiceAccount bedrock-finops-proxy with the role
+credentials:
+  type: secret
+  existingSecret: slipway-bedrock-aws
+serviceAccount:
+  annotations: {} # eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/acme-bedrock-proxy
+
+# The slipway release's postgres values.
+postgres:
+  existingSecret: slipway-postgres
+  bundled: true
+  external:
+    host: ""
+    port: 5432
+    cidrs: []
+    caConfigMap: ""
+  database: slipway
+  users:
+    bedrock: bedrock
+
+# Other AWS endpoints than the public ones, such as VPC endpoints. Private addresses also need a rule in extraEgress.
+endpoints:
+  bedrock: ""
+  sts: ""
+network:
+  extraEgress: [] # - {to: [{ipBlock: {cidr: 10.1.2.3/32}}], ports: [{port: 443, protocol: TCP}]}

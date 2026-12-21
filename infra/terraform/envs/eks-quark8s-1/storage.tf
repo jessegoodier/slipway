@@ -1,8 +1,7 @@
 data "aws_caller_identity" "current" {}
 
 locals {
-  minimal_aws = false
-  account_id  = data.aws_caller_identity.current.account_id
+  account_id = data.aws_caller_identity.current.account_id
   # Deterministic names (account id keeps them globally unique); <= 63 chars, see k8s/substrate/README.md §4.
   snapshot_bucket = "${var.cluster_name}-snapshots-${local.account_id}"
   assets_bucket   = "${var.cluster_name}-assets-${local.account_id}"

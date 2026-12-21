@@ -2,7 +2,7 @@ package main
 
 // GitHub onboarding (docs/github-app.md): GET /quark8s/github/connect sends the signed-in user to GitHub's
 // authorize page. GET /github/callback exchanges the code for a user access and refresh token and stores both,
-// KMS-encrypted, in the users table, where github-credential-provider reads (and refreshes) them.
+// sealed, in the database, where github-credential-provider reads (and refreshes) them.
 
 import (
 	"bytes"
@@ -25,10 +25,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"shared/sealed"
 )
 
 const stateTTL = 10 * time.Minute
@@ -417,55 +416,23 @@ func (g *githubConnect) api(ctx context.Context, tok, path string, out any) (sam
 	return false, json.Unmarshal(body, out)
 }
 
-// Users table item USER#<id>. Keep in sync with services/github-credential-provider/store.go (reads and refreshes).
-// UpdateItem only: the item also holds bedrock-finops-proxy settings.
-const tokenPurpose = "github-user-token" //nolint:gosec // KMS encryption-context label, not a credential
-
-type kmsAPI interface {
-	Encrypt(context.Context, *kms.EncryptInput, ...func(*kms.Options)) (*kms.EncryptOutput, error)
-}
-
-type ddbAPI interface {
-	UpdateItem(context.Context, *dynamodb.UpdateItemInput, ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error)
-}
-
-type awsTokenStore struct {
-	ddb          ddbAPI
-	kms          kmsAPI
-	table, keyID string
-}
-
-func (a *awsTokenStore) seal(ctx context.Context, user string, t tokenSet) ([]byte, error) {
-	pt, _ := json.Marshal(map[string]string{"access_token": t.Access, "refresh_token": t.Refresh})
-	out, err := a.kms.Encrypt(ctx, &kms.EncryptInput{KeyId: &a.keyID, Plaintext: pt,
-		EncryptionContext: map[string]string{"purpose": tokenPurpose, "user": user}})
-	if err != nil {
-		return nil, err
-	}
-	return out.CiphertextBlob, nil
+type pgTokenStore struct {
+	db  *pgxpool.Pool
+	box *sealed.Box
 }
 
 // SaveGitHub stores a fresh authorization as a new version: an in-flight refresh of the old one (conditional on the
-// old version) is then discarded, and any refresh lease is dropped.
-func (a *awsTokenStore) SaveGitHub(ctx context.Context, user string, u ghUser, t tokenSet) error {
-	ct, err := a.seal(ctx, user, t)
+// old version, github-credential-provider store.go) is then discarded, and any refresh lease is dropped.
+func (p *pgTokenStore) SaveGitHub(ctx context.Context, user string, u ghUser, t tokenSet) error {
+	pt, err := json.Marshal(map[string]string{"access_token": t.Access, "refresh_token": t.Refresh})
 	if err != nil {
 		return err
 	}
-	n := func(v int64) types.AttributeValue {
-		return &types.AttributeValueMemberN{Value: strconv.FormatInt(v, 10)}
-	}
-	_, err = a.ddb.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName: &a.table,
-		Key:       map[string]types.AttributeValue{"pk": &types.AttributeValueMemberS{Value: "USER#" + user}},
-		UpdateExpression: aws.String("SET github_ct = :ct, github_access_exp = :ae, github_refresh_exp = :re, " +
-			"github_ver = if_not_exists(github_ver, :zero) + :one, github_status = :ok, github_login = :login, " +
-			"github_id = :id, github_updated = :now REMOVE github_lease_until"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":ct": &types.AttributeValueMemberB{Value: ct}, ":ae": n(t.AccessExp.Unix()), ":re": n(t.RefreshExp.Unix()),
-			":zero": n(0), ":one": n(1), ":ok": &types.AttributeValueMemberS{Value: "ok"},
-			":login": &types.AttributeValueMemberS{Value: u.Login}, ":id": n(u.ID), ":now": n(time.Now().Unix()),
-		},
-	})
+	_, err = p.db.Exec(ctx, `INSERT INTO github_tokens (user_id, login, github_id, ciphertext, access_exp, refresh_exp)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (user_id) DO UPDATE SET login = excluded.login, github_id = excluded.github_id, ciphertext = excluded.ciphertext,
+			access_exp = excluded.access_exp, refresh_exp = excluded.refresh_exp, version = github_tokens.version + 1,
+			status = 'ok', lease_until = NULL, updated = now()`,
+		user, u.Login, u.ID, p.box.Seal(sealed.GitHubToken, user, pt), t.AccessExp, t.RefreshExp)
 	return err
 }

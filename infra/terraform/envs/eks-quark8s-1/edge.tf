@@ -4,18 +4,12 @@
 variable "platform_domain" {
   type        = string
   default     = "quark8s.example.com"
-  description = "Parent domain; the cert covers *.<domain>."
+  description = "Parent domain of every team's hostname; the cert covers *.<domain>."
 }
 
 variable "dns_zone_id" {
   type        = string
-  description = "Route 53 public zone that holds platform_domain. No default: set it with the hostnames above and below."
-}
-
-variable "platform_hostname" {
-  type        = string
-  default     = "t4-stage.quark8s.example.com"
-  description = "Public hostname of this environment (CNAME to the NLB)."
+  description = "Route 53 public zone that holds platform_domain. No default: set it with platform_domain and teams."
 }
 
 module "aws_lb_controller_pod_identity" {
@@ -92,11 +86,11 @@ data "aws_lb" "edge" {
   arn   = one(data.aws_lbs.edge.arns)
 }
 
-resource "aws_route53_record" "platform" {
-  count = var.hibernate ? 0 : length(data.aws_lb.edge)
+resource "aws_route53_record" "team" {
+  for_each = { for id, t in var.teams : id => t if !var.hibernate && length(data.aws_lb.edge) > 0 }
 
   zone_id = var.dns_zone_id
-  name    = var.platform_hostname
+  name    = each.value.hostname
   type    = "CNAME"
   records = [data.aws_lb.edge[0].dns_name]
   ttl     = 300
@@ -140,8 +134,4 @@ output "aws_lb_controller_role_arn" {
 
 output "platform_domain" {
   value = var.platform_domain
-}
-
-output "platform_hostname" {
-  value = var.platform_hostname
 }

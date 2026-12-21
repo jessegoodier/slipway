@@ -12,7 +12,9 @@ GitHub shows `.html` files as source. Use the **View** link to open the rendered
 ## Markdown
 
 - [Architecture deep dive](architecture.md)
+- [Install quark8s](install.md): any cluster, Argo CD, AWS, databases, SSH, Bedrock
 - [Deployment options](deployment-options.md)
+- [Multiple teams on one cluster: the design](multi-team-helm.md)
 - [GitHub App for agent workspaces](github-app.md)
 - [Turning on ID token enforcement](id-token-enforcement.md)
 - [Personas](personas.md)

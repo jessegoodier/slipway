@@ -4,27 +4,18 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"shared/db/dbtest"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
-
-type throttledAdminDDB struct{ fakeAdminDDB }
-
-func (t *throttledAdminDDB) BatchGetItem(_ context.Context, in *dynamodb.BatchGetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.BatchGetItemOutput, error) {
-	return &dynamodb.BatchGetItemOutput{UnprocessedKeys: in.RequestItems}, nil
-}
 
 // Without bedrock-finops-proxy's tables the admin pages still run, read no Bedrock data and say why spend is missing.
 func TestAdminWithoutBedrock(t *testing.T) {
-	f := &fakeAdminDDB{users: []map[string]types.AttributeValue{
-		{"pk": s("USER#jane"), "email": s("jane@example.org"), "ws_atespace": s("u-jane"), "ws_actor": s("workspace"), "ws_status": s("ready")},
-	}}
+	pool := dbtest.New(t)
+	seedUser(t, pool, "jane")
 	g := newGateway("X-Forwarded-Email", newMemRegistry(nil), &fakeProv{}, 8080, nil)
-	g.admin = &adminSource{ddb: f, users: "users", reqs: "requests", cap: 2, defaultLimit: 10, now: time.Now}
+	g.admin = &adminSource{db: pool, cap: 2, defaultLimit: 10, now: time.Now}
 	rec := onboardReq(g, http.MethodGet, adminPath, "boss@example.org", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
@@ -39,9 +30,6 @@ func TestAdminWithoutBedrock(t *testing.T) {
 		if strings.Contains(b, bad) {
 			t.Errorf("has %q", bad)
 		}
-	}
-	if n := f.queries.Load(); n != 2 { // the request log of "-" and jane, no ledger
-		t.Errorf("%d queries", n)
 	}
 	if rec := onboardReq(g, http.MethodGet, resourcesPath, "boss@example.org", ""); rec.Code != http.StatusOK {
 		t.Errorf("resources: %d", rec.Code)
@@ -60,16 +48,15 @@ func TestUsageToday(t *testing.T) {
 		}}
 		srv := httptest.NewServer(f)
 		t.Cleanup(srv.Close)
-		prom, err := newPromClient(srv.URL)
+		prom, err := newPromClient(srv.URL, "acme", "slipway-acme")
 		if err != nil {
 			t.Fatal(err)
 		}
 		g.resources = newResourceSource(prom)
 		g.resources.now = func() time.Time { return fixedNow }
-		g.admin = &adminSource{ddb: &fakeAdminDDB{
-			realtime: map[string]map[string]types.AttributeValue{"quota:daily:jane:" + today: {"spend_usd": nf("1.5")}},
-		}, users: "users", reqs: "requests", ledger: "ledger", realtime: "realtime", defaultLimit: 10,
-			now: func() time.Time { return fixedNow }}
+		pool := dbtest.New(t)
+		dbtest.Exec(t, pool, `INSERT INTO bedrock_spend VALUES ('jane', $1::text::date, 1.5)`, today)
+		g.admin = &adminSource{db: pool, bedrock: true, defaultLimit: 10, now: func() time.Time { return fixedNow }}
 		return g, reg, f
 	}
 
@@ -82,7 +69,7 @@ func TestUsageToday(t *testing.T) {
 			}
 		}
 		for _, q := range f.queries {
-			if !strings.Contains(q, `ate_template_atespace="u-jane"`) {
+			if !strings.Contains(q, `ate_template_atespace="acme-u-jane"`) {
 				t.Errorf("query not scoped to jane: %s", q)
 			}
 		}
@@ -105,7 +92,7 @@ func TestUsageToday(t *testing.T) {
 		reg.extras["jane#eng"] = &workspace{
 			workspaceConfig: workspaceConfig{Orchestrator: "quark", Bedrock: true},
 			User:            "jane", Name: "eng", Email: "jane@example.org",
-			Ref: actorRef{"u-jane", "eng"}, Status: statusReady, Persona: "engineering",
+			Ref: actorRef{"acme-u-jane", "eng"}, Status: statusReady, Persona: "engineering",
 		}
 		b := settingsGet(g, dashboardPath, "jane@example.org", testMulti).Body.String()
 		for _, want := range []string{"9.8 h", "Bedrock spend", "$1.50"} {
@@ -124,9 +111,9 @@ func TestUsageToday(t *testing.T) {
 		}
 	})
 
-	t.Run("dynamodb throttle still shows prometheus", func(t *testing.T) {
+	t.Run("database failure still shows prometheus", func(t *testing.T) {
 		g, _, _ := setup(t, true)
-		g.admin.ddb = &throttledAdminDDB{}
+		g.admin.db.Close()
 		b := settingsGet(g, dashboardPath, "jane@example.org", testUsers).Body.String()
 		if !strings.Contains(b, "9.8 h") || strings.Contains(b, "Bedrock spend") {
 			t.Errorf("want prometheus hours without bedrock spend: %s", b)
@@ -160,7 +147,7 @@ func TestUsageToday(t *testing.T) {
 }
 
 func TestNodeCost(t *testing.T) {
-	usd, unpriced := nodeCost(map[string]float64{"r7a.4xlarge": 10, "m7i.xlarge": 5, "": 3, "x1.huge": 2})
+	usd, unpriced := nodeCost(map[string]float64{"r7a.4xlarge": 1.2172, "m7i.xlarge": 0.2016}, map[string]float64{"r7a.4xlarge": 10, "m7i.xlarge": 5, "": 3, "x1.huge": 2})
 	if want := 10*1.2172 + 5*0.2016; usd < want-1e-9 || usd > want+1e-9 || unpriced != 5 {
 		t.Errorf("usd %v unpriced %v", usd, unpriced)
 	}

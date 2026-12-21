@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"shared/team"
 )
 
 const promMaxBody = 64 << 20
@@ -21,14 +23,21 @@ const promMaxBody = 64 << 20
 type promClient struct {
 	base string // http://host:port
 	http *http.Client
+	// scope fills in $team and $namespace, the label matchers that keep queries to this install's series: one
+	// Prometheus holds every team's.
+	scope *strings.Replacer
 }
 
-func newPromClient(rawURL string) (*promClient, error) {
+func newPromClient(rawURL string, id team.ID, namespace string) (*promClient, error) {
+	if !dnsLabel.MatchString(namespace) { // it goes into PromQL
+		return nil, fmt.Errorf("bad namespace %q", namespace)
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("bad PROMETHEUS_URL")
 	}
-	return &promClient{base: strings.TrimSuffix(u.String(), "/"), http: &http.Client{Timeout: 30 * time.Second}}, nil
+	scope := strings.NewReplacer("$team", `ate_template_atespace=~"`+id.Atespace("")+`.+"`, "$namespace", `namespace="`+namespace+`"`)
+	return &promClient{scope: scope, base: strings.TrimSuffix(u.String(), "/"), http: &http.Client{Timeout: 30 * time.Second}}, nil
 }
 
 // promSeries is one series of a result. values is on the range's grid (nil: no sample there); an instant query has one.
@@ -56,6 +65,7 @@ type promResult struct {
 }
 
 func (c *promClient) call(ctx context.Context, path string, form url.Values) ([]promResult, error) {
+	form.Set("query", c.scope.Replace(form.Get("query")))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err

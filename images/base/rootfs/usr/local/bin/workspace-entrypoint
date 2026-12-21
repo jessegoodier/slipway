@@ -80,11 +80,15 @@ if [ ! -e "$marker" ] && command -v t3 >/dev/null && [ -f "$seed/t3-settings.jso
   mv "$tmp" "$cfg"
   touch "$marker"
 fi
-# zsh (the login shell): without any ~/.z* startup file, zsh opens its zsh-newuser-install menu. The defaults live
-# in /etc/zsh/workspace.zsh; this file is the user's place for changes. Never overwrites an existing one.
-[ -e "$HOME/.zshrc" ] || printf '%s\n' \
-  '# Your zsh settings. Runs after the workspace defaults in /etc/zsh/workspace.zsh, so anything here overrides them.' \
-  '# Prompt: copy /etc/starship.toml to ~/.config/starship.toml and edit it.' >"$HOME/.zshrc"
+# bash (the login shell). /home/dev has no skel, so seed the two files a user edits. The defaults live in
+# /etc/bash/workspace.bash (sourced from /etc/bash.bashrc); ~/.bashrc runs after them, so anything there overrides them.
+# A login shell reads ~/.bash_profile instead of ~/.bashrc, hence the second file. Neither is overwritten if it exists.
+[ -e "$HOME/.bashrc" ] || printf '%s\n' \
+  '# Your bash settings. Runs after the workspace defaults in /etc/bash/workspace.bash, so anything here overrides them.' \
+  '# Prompt: copy /etc/starship.toml to ~/.config/starship.toml and edit it. Plain readline instead of ble.sh: export WORKSPACE_BLE=0' >"$HOME/.bashrc"
+[ -e "$HOME/.bash_profile" ] || [ -e "$HOME/.bash_login" ] || [ -e "$HOME/.profile" ] || printf '%s\n' \
+  '# Login shells (ssh) read this file instead of ~/.bashrc.' \
+  '[ -r ~/.bashrc ] && . ~/.bashrc' >"$HOME/.bash_profile"
 # Default label until workspace-gateway posts /host-label: the shell prompt reads it, and the kernel hostname
 # (Substrate's fixed "actor") is not settable by UID 1000.
 info="$HOME/.local/state/workspace/machine-info"

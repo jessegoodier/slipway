@@ -1,51 +1,49 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github-credential-provider/credprovider"
+
+	"shared/db/dbtest"
+	"shared/sealed"
 )
 
-func TestUserFromActorSPIFFEID(t *testing.T) {
+func TestUserFromActor(t *testing.T) {
+	s := &server{team: "acme"}
 	for id, want := range map[string]string{
-		"spiffe://substrate-actor.local/actor/u-jesse/workspace": "jesse",
-		"spiffe://substrate-actor.local/actor/u-a-b/x":           "a-b",
+		"spiffe://substrate-actor.local/actor/acme-u-jesse/workspace": "jesse",
+		"spiffe://substrate-actor.local/actor/acme-u-a-b/x":           "a-b",
 	} {
-		if got, err := userFromActorSPIFFEID(id); err != nil || got != want {
+		if got, err := s.userFromActor(id); err != nil || got != want {
 			t.Errorf("%s: got %q, %v; want %q", id, got, err, want)
 		}
 	}
 	for _, id := range []string{
-		"", "spiffe://cluster.local/ns/u-jesse/sa/workspace", // pod identity, not an actor
+		"", "spiffe://cluster.local/ns/acme-u-jesse/sa/workspace", // pod identity, not an actor
+		"spiffe://substrate-actor.local/actor/globex-u-jesse/workspace", // another team's user of the same name
+		"spiffe://substrate-actor.local/actor/acme2-u-jesse/workspace",
+		"spiffe://substrate-actor.local/actor/u-jesse/workspace",
 		"spiffe://substrate-actor.local/actor/team-a/workspace", // not a user atespace
-		"spiffe://substrate-actor.local/actor/u-/workspace",
-		"spiffe://substrate-actor.local/worker-for-actor/u-jesse/workspace",
-		"spiffe://substrate-actor.local/actor/u-jesse/workspace/extra",
-		"spiffe://substrate-actor.local/actor/u-Jesse/workspace",
-		"https://substrate-actor.local/actor/u-jesse/workspace",
+		"spiffe://substrate-actor.local/actor/acme-u-/workspace",
+		"spiffe://substrate-actor.local/worker-for-actor/acme-u-jesse/workspace",
+		"spiffe://substrate-actor.local/actor/acme-u-jesse/workspace/extra",
+		"spiffe://substrate-actor.local/actor/acme-u-Jesse/workspace",
+		"https://substrate-actor.local/actor/acme-u-jesse/workspace",
 	} {
-		if got, err := userFromActorSPIFFEID(id); err == nil {
+		if got, err := s.userFromActor(id); err == nil {
 			t.Errorf("%q: accepted as user %q", id, got)
 		}
 	}
@@ -55,7 +53,7 @@ type fakeTokens map[string]string
 
 func (f fakeTokens) Access(_ context.Context, user string) (string, error) {
 	if user == "broken" {
-		return "", errors.New("dynamodb down")
+		return "", errors.New("database down")
 	}
 	if tok, ok := f[user]; ok {
 		return tok, nil
@@ -63,127 +61,74 @@ func (f fakeTokens) Access(_ context.Context, user string) (string, error) {
 	return "", errNotConnected
 }
 
-// fakeKeys holds API keys by "<attr>#<user>".
+// fakeKeys holds API keys by "<kind>#<user>".
 type fakeKeys map[string]string
 
-func (f fakeKeys) APIKey(_ context.Context, user string, kind apiKeyKind) (string, error) {
-	if k, ok := f[kind.attr+"#"+user]; ok {
+func (f fakeKeys) APIKey(_ context.Context, user, kind string) (string, error) {
+	if k, ok := f[kind+"#"+user]; ok {
 		return k, nil
 	}
 	return "", errNoAPIKey
 }
 
 func TestFetchSecret(t *testing.T) {
-	s := &server{tokens: fakeTokens{"jesse": "ghu_jesse", "other": "ghu_other"}, keys: fakeKeys{
-		"bob#jesse": "bob_jesse", "kiro#jesse": "ksk_jesse", "kiro#other": "ksk_other",
-		"anthropic#jesse": "ant_jesse", "openai#jesse": "oai_jesse",
+	s := &server{team: "acme", tokens: fakeTokens{"jesse": "ghu_jesse", "other": "ghu_other"}, keys: fakeKeys{
+		sealed.BobKey + "#jesse": "bob_jesse", sealed.KiroKey + "#jesse": "ksk_jesse", sealed.KiroKey + "#other": "ksk_other",
+		sealed.AnthropicKey + "#jesse": "ant_jesse", sealed.OpenAIKey + "#jesse": "oai_jesse",
 	}}
 	fetch := func(actor, uri string) (string, codes.Code) {
 		r, err := s.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{Uri: uri, ActorSpiffeId: actor})
 		return string(r.GetOpaqueBytes()), status.Code(err)
 	}
-	jesse := "spiffe://substrate-actor.local/actor/u-jesse/workspace"
-	if got, c := fetch(jesse, uriAPI); c != codes.OK || got != "ghu_jesse" {
+	jesse := "spiffe://substrate-actor.local/actor/acme-u-jesse/workspace"
+	if got, c := fetch(jesse, "ate-secret://acme.quark8s.internal/user-token/api"); c != codes.OK || got != "ghu_jesse" {
 		t.Errorf("api: %q %v", got, c)
 	}
-	got, c := fetch(jesse, uriGitBasic)
+	got, c := fetch(jesse, "ate-secret://acme.quark8s.internal/user-token/git-basic")
 	dec, _ := base64.StdEncoding.DecodeString(got)
 	if c != codes.OK || string(dec) != "x-access-token:ghu_jesse" {
 		t.Errorf("git-basic: %q %v", dec, c)
 	}
-	if got, c := fetch(jesse, uriBob); c != codes.OK || got != "bob_jesse" {
+	if got, c := fetch(jesse, "ate-secret://acme.quark8s.internal/bob/api-key"); c != codes.OK || got != "bob_jesse" {
 		t.Errorf("bob: %q %v", got, c)
 	}
-	if got, c := fetch(jesse, uriKiro); c != codes.OK || got != "ksk_jesse" {
+	if got, c := fetch(jesse, "ate-secret://acme.quark8s.internal/kiro/api-key"); c != codes.OK || got != "ksk_jesse" {
 		t.Errorf("kiro: %q %v", got, c)
 	}
-	if got, c := fetch(jesse, uriAnthropic); c != codes.OK || got != "ant_jesse" {
+	if got, c := fetch(jesse, "ate-secret://acme.quark8s.internal/anthropic/api-key"); c != codes.OK || got != "ant_jesse" {
 		t.Errorf("anthropic: %q %v", got, c)
 	}
-	if got, c := fetch(jesse, uriOpenAI); c != codes.OK || got != "oai_jesse" {
+	if got, c := fetch(jesse, "ate-secret://acme.quark8s.internal/openai/api-key"); c != codes.OK || got != "oai_jesse" {
 		t.Errorf("openai: %q %v", got, c)
 	}
 	cases := []struct {
 		actor, uri string
 		want       codes.Code
 	}{
-		{"spiffe://substrate-actor.local/actor/u-other/workspace", uriBob, codes.NotFound},
-		{"spiffe://substrate-actor.local/actor/team-x/workspace", uriBob, codes.PermissionDenied},
-		{"spiffe://substrate-actor.local/actor/u-nobody/workspace", uriKiro, codes.NotFound},
-		{"spiffe://substrate-actor.local/actor/team-x/workspace", uriKiro, codes.PermissionDenied},
-		{"spiffe://substrate-actor.local/actor/u-nobody/workspace", uriAnthropic, codes.NotFound},
-		{"spiffe://substrate-actor.local/actor/team-x/workspace", uriAnthropic, codes.PermissionDenied},
-		{"spiffe://substrate-actor.local/actor/u-nobody/workspace", uriOpenAI, codes.NotFound},
-		{"spiffe://substrate-actor.local/actor/team-x/workspace", uriOpenAI, codes.PermissionDenied},
-		{jesse, "ate-secret://" + providerName + "/kiro/other", codes.NotFound},
-		{"spiffe://cluster.local/ns/agent-system/sa/workspace-gateway", uriAPI, codes.PermissionDenied},
-		{"spiffe://substrate-actor.local/actor/team-x/workspace", uriAPI, codes.PermissionDenied},
-		{"spiffe://substrate-actor.local/actor/u-nobody/workspace", uriAPI, codes.NotFound},
-		{jesse, "ate-secret://" + providerName + "/user/other/api", codes.NotFound},
+		{"spiffe://substrate-actor.local/actor/acme-u-other/workspace", "ate-secret://acme.quark8s.internal/bob/api-key", codes.NotFound},
+		{"spiffe://substrate-actor.local/actor/team-x/workspace", "ate-secret://acme.quark8s.internal/bob/api-key", codes.PermissionDenied},
+		{"spiffe://substrate-actor.local/actor/acme-u-nobody/workspace", "ate-secret://acme.quark8s.internal/kiro/api-key", codes.NotFound},
+		{"spiffe://substrate-actor.local/actor/team-x/workspace", "ate-secret://acme.quark8s.internal/kiro/api-key", codes.PermissionDenied},
+		{"spiffe://substrate-actor.local/actor/acme-u-nobody/workspace", "ate-secret://acme.quark8s.internal/anthropic/api-key", codes.NotFound},
+		{"spiffe://substrate-actor.local/actor/team-x/workspace", "ate-secret://acme.quark8s.internal/anthropic/api-key", codes.PermissionDenied},
+		{"spiffe://substrate-actor.local/actor/acme-u-nobody/workspace", "ate-secret://acme.quark8s.internal/openai/api-key", codes.NotFound},
+		{"spiffe://substrate-actor.local/actor/team-x/workspace", "ate-secret://acme.quark8s.internal/openai/api-key", codes.PermissionDenied},
+		{jesse, "ate-secret://acme.quark8s.internal/kiro/other", codes.NotFound},
+		{"spiffe://cluster.local/ns/agent-system/sa/workspace-gateway", "ate-secret://acme.quark8s.internal/user-token/api", codes.PermissionDenied},
+		{"spiffe://substrate-actor.local/actor/team-x/workspace", "ate-secret://acme.quark8s.internal/user-token/api", codes.PermissionDenied},
+		{"spiffe://substrate-actor.local/actor/acme-u-nobody/workspace", "ate-secret://acme.quark8s.internal/user-token/api", codes.NotFound},
+		{jesse, "ate-secret://acme.quark8s.internal/user/other/api", codes.NotFound},
+		{"spiffe://substrate-actor.local/actor/globex-u-jesse/workspace", "ate-secret://acme.quark8s.internal/user-token/api", codes.PermissionDenied},
+		{jesse, "ate-secret://globex.quark8s.internal/user-token/api", codes.NotFound},
+		{jesse, "ate-secret://acme.quark8s.internal.evil/user-token/api", codes.NotFound},
+		{jesse, "/user-token/api", codes.NotFound},
 		{jesse, "ate-secret://k8s.io/default/ns/s/k", codes.NotFound},
-		{"spiffe://substrate-actor.local/actor/u-broken/workspace", uriAPI, codes.Unavailable},
+		{"spiffe://substrate-actor.local/actor/acme-u-broken/workspace", "ate-secret://acme.quark8s.internal/user-token/api", codes.Unavailable},
 	}
 	for _, tc := range cases {
 		if got, c := fetch(tc.actor, tc.uri); c != tc.want || got != "" {
 			t.Errorf("%s %s: %q %v, want %v", tc.actor, tc.uri, got, c, tc.want)
 		}
-	}
-}
-
-// fakeKMS is AES-GCM with the encryption context as additional data, like KMS's binding.
-type fakeKMS struct{ aead cipher.AEAD }
-
-func newFakeKMS() *fakeKMS {
-	k := make([]byte, 32)
-	_, _ = rand.Read(k)
-	b, _ := aes.NewCipher(k)
-	a, _ := cipher.NewGCM(b)
-	return &fakeKMS{a}
-}
-
-func aad(c map[string]string) []byte {
-	keys := make([]string, 0, len(c))
-	for k := range c {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	b, _ := json.Marshal(keys)
-	for _, k := range keys {
-		b = append(b, c[k]...)
-	}
-	return b
-}
-
-func (f *fakeKMS) Encrypt(_ context.Context, in *kms.EncryptInput, _ ...func(*kms.Options)) (*kms.EncryptOutput, error) {
-	n := make([]byte, f.aead.NonceSize())
-	_, _ = rand.Read(n)
-	return &kms.EncryptOutput{CiphertextBlob: f.aead.Seal(n, n, in.Plaintext, aad(in.EncryptionContext))}, nil
-}
-
-func (f *fakeKMS) Decrypt(_ context.Context, in *kms.DecryptInput, _ ...func(*kms.Options)) (*kms.DecryptOutput, error) {
-	ns := f.aead.NonceSize()
-	pt, err := f.aead.Open(nil, in.CiphertextBlob[:ns], in.CiphertextBlob[ns:], aad(in.EncryptionContext))
-	if err != nil {
-		return nil, errors.New("InvalidCiphertextException")
-	}
-	return &kms.DecryptOutput{Plaintext: pt}, nil
-}
-
-func TestSealRoundTrip(t *testing.T) {
-	s := &sealer{kms: newFakeKMS(), keyID: "k"}
-	ctx := context.Background()
-	ct, err := s.seal(ctx, "jesse", "ghu_a", "ghr_b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p, err := s.open(ctx, "jesse", ct); err != nil || p.Access != "ghu_a" || p.Refresh != "ghr_b" {
-		t.Fatalf("open: %+v %v", p, err)
-	}
-	if _, err := s.open(ctx, "mallory", ct); err == nil {
-		t.Fatal("ciphertext of jesse opened as mallory")
-	}
-	if bytes.Contains(ct, []byte("ghu_a")) {
-		t.Fatal("plaintext token in ciphertext")
 	}
 }
 
@@ -200,7 +145,7 @@ func TestParseTokenResponse(t *testing.T) {
 	}
 }
 
-// memStore implements the store's conditional semantics (DynamoDB condition expressions) in memory.
+// memStore implements the store's conditional semantics (its WHERE clauses) in memory.
 type memStore struct {
 	mu   sync.Mutex
 	recs map[string]record
@@ -349,158 +294,107 @@ func TestReconnectWinsOverRefresh(t *testing.T) {
 	}
 }
 
-func TestAPIKeyStore(t *testing.T) {
-	k := newFakeKMS()
-	ctx := context.Background()
-	enc := func(purpose, user, plain string) []byte {
-		out, _ := k.Encrypt(ctx, &kms.EncryptInput{Plaintext: []byte(plain),
-			EncryptionContext: map[string]string{"purpose": purpose, "user": user}})
-		return out.CiphertextBlob
-	}
-	b := func(v []byte) types.AttributeValue { return &types.AttributeValueMemberB{Value: v} }
-	ddb := &itemDDB{items: map[string]map[string]types.AttributeValue{
-		"USER#jesse": {
-			"bob_ct":        b(enc("bob-api-key", "jesse", "bob_secret")),
-			"kiro_ct":       b(enc("kiro-api-key", "jesse", "ksk_secret")),
-			"openrouter_ct": b(enc("openrouter-api-key", "jesse", "or_secret")),
-			"anthropic_ct":  b(enc("anthropic-api-key", "jesse", "ant_secret")),
-			"openai_ct":     b(enc("openai-api-key", "jesse", "oai_secret")),
-		},
-		"USER#mallory": {
-			"bob_ct":        b(enc("bob-api-key", "jesse", "bob_secret")), // copied blob
-			"kiro_ct":       b(enc("kiro-api-key", "jesse", "ksk_secret")),
-			"openrouter_ct": b(enc("openrouter-api-key", "jesse", "or_secret")),
-			"anthropic_ct":  b(enc("anthropic-api-key", "jesse", "ant_secret")),
-			"openai_ct":     b(enc("openai-api-key", "jesse", "oai_secret")),
-		},
-		"USER#gh": {
-			"bob_ct":        b(enc(tokenPurpose, "gh", "x")),
-			"kiro_ct":       b(enc(tokenPurpose, "gh", "x")),
-			"openrouter_ct": b(enc(tokenPurpose, "gh", "x")),
-			"anthropic_ct":  b(enc(tokenPurpose, "gh", "x")),
-			"openai_ct":     b(enc(tokenPurpose, "gh", "x")),
-		}, // wrong purpose
-		"USER#swap": {
-			"kiro_ct":       b(enc("bob-api-key", "swap", "bob_secret")),
-			"openrouter_ct": b(enc("kiro-api-key", "swap", "ksk_secret")),
-			"anthropic_ct":  b(enc("openai-api-key", "swap", "oai_secret")),
-			"openai_ct":     b(enc("anthropic-api-key", "swap", "ant_secret")),
-		}, // swapped purposes
-		"USER#onlyb": {"bob_ct": b(enc("bob-api-key", "onlyb", "bob_secret"))},
-		"USER#none":  {},
-	}}
-	st := &awsStore{ddb: ddb, table: "users", seal: &sealer{kms: k, keyID: "k"}, plain: map[string]cachedPair{}, keys: map[string]cachedPair{}}
-	for _, kind := range []apiKeyKind{bobAPIKey, kiroAPIKey, openrouterAPIKey, anthropicAPIKey, openaiAPIKey} {
-		want := map[apiKeyKind]string{
-			bobAPIKey: "bob_secret", kiroAPIKey: "ksk_secret", openrouterAPIKey: "or_secret",
-			anthropicAPIKey: "ant_secret", openaiAPIKey: "oai_secret",
-		}[kind]
-		for range 2 { // the second read comes from the cache
-			if got, err := st.APIKey(ctx, "jesse", kind); err != nil || got != want {
-				t.Fatalf("jesse %s: %q %v", kind.attr, got, err)
-			}
-		}
-		if _, err := st.APIKey(ctx, "none", kind); !errors.Is(err, errNoAPIKey) {
-			t.Fatalf("none %s: %v", kind.attr, err)
-		}
-		for _, u := range []string{"mallory", "gh"} {
-			if got, err := st.APIKey(ctx, u, kind); err == nil {
-				t.Errorf("%s %s: decrypted %q", u, kind.attr, got)
-			}
-		}
-	}
-	if got, err := st.APIKey(ctx, "swap", kiroAPIKey); err == nil {
-		t.Errorf("Bob key served as Kiro's: %q", got)
-	}
-	if got, err := st.APIKey(ctx, "swap", openrouterAPIKey); err == nil {
-		t.Errorf("Kiro key served as OpenRouter's: %q", got)
-	}
-	if got, err := st.APIKey(ctx, "swap", anthropicAPIKey); err == nil {
-		t.Errorf("OpenAI key served as Anthropic's: %q", got)
-	}
-	if got, err := st.APIKey(ctx, "swap", openaiAPIKey); err == nil {
-		t.Errorf("Anthropic key served as OpenAI's: %q", got)
-	}
-	if _, err := st.APIKey(ctx, "onlyb", kiroAPIKey); !errors.Is(err, errNoAPIKey) {
-		t.Errorf("Bob key only: %v", err)
-	}
-	if _, err := st.APIKey(ctx, "onlyb", openrouterAPIKey); !errors.Is(err, errNoAPIKey) {
-		t.Errorf("Bob key only (openrouter): %v", err)
-	}
-	if _, err := st.APIKey(ctx, "onlyb", anthropicAPIKey); !errors.Is(err, errNoAPIKey) {
-		t.Errorf("Bob key only (anthropic): %v", err)
-	}
-	if _, err := st.APIKey(ctx, "onlyb", openaiAPIKey); !errors.Is(err, errNoAPIKey) {
-		t.Errorf("Bob key only (openai): %v", err)
-	}
-}
-
-// itemDDB serves GetItem from a map (by pk); nothing else.
-type itemDDB struct {
-	ddbAPI
-	items map[string]map[string]types.AttributeValue
-}
-
-func (d *itemDDB) GetItem(_ context.Context, in *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
-	pk := in.Key["pk"].(*types.AttributeValueMemberS).Value
-	return &dynamodb.GetItemOutput{Item: d.items[pk]}, nil
-}
-
-func TestDynamicAppSecretAndStore(t *testing.T) {
-	ctx := context.Background()
-	k := newFakeKMS()
-	dir := t.TempDir()
-
-	ddb := &itemDDB{items: map[string]map[string]types.AttributeValue{}}
-	st := &awsStore{ddb: ddb, table: "users", seal: &sealer{kms: k, keyID: "k"}, plain: map[string]cachedPair{}, keys: map[string]cachedPair{}}
-	now := time.Unix(1700000000, 0)
-	src := newDynamicAppSecret(st, dir)
-	src.now = func() time.Time { return now }
-
-	// Unconfigured: neither DDB nor secret dir exists -> clean error, no panic.
-	if _, err := src.Current(ctx); err == nil {
-		t.Fatal("expected error when unconfigured")
-	}
-
-	// GitOps split: client-secret in Secret dir, client-id via env var.
-	src.envCID = "cid-env"
-	if err := os.WriteFile(filepath.Join(dir, "client-secret"), []byte("sec-dir\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	now = now.Add(appSecretCacheTTL + time.Second)
-	got, err := src.Current(ctx)
-	if err != nil || got.ClientID != "cid-env" || got.ClientSecret != "sec-dir" {
-		t.Fatalf("env+secret fallback: got (%+v, %v)", got, err)
-	}
-
-	// Secret dir client-id overrides env var when present.
-	if err := os.WriteFile(filepath.Join(dir, "client-id"), []byte("cid-file\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "client-secret"), []byte("sec-file\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, err = src.Current(ctx)
-	if err != nil || got.ClientID != "cid-file" || got.ClientSecret != "sec-file" {
-		t.Fatalf("dir fallback: got (%+v, %v)", got, err)
-	}
-
-	// META#github-app takes precedence over secret file and caches decryption by ciphertext.
-	enc, err := k.Encrypt(ctx, &kms.EncryptInput{
-		KeyId:             new(string),
-		Plaintext:         []byte("sec-admin"),
-		EncryptionContext: map[string]string{"purpose": appConfigPurpose},
-	})
+func testStore(t *testing.T) *pgStore {
+	t.Helper()
+	box, err := sealed.New(sealed.NewKey("k1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ddb.items[appConfigPK] = map[string]types.AttributeValue{
-		"client_id":        &types.AttributeValueMemberS{Value: "cid-admin"},
-		"client_secret_ct": &types.AttributeValueMemberB{Value: enc.CiphertextBlob},
+	st := &pgStore{db: dbtest.New(t), box: box}
+	for _, u := range []string{"jesse", "mallory"} {
+		dbtest.Exec(t, st.db, `INSERT INTO users (id, email) VALUES ($1, $1 || '@example.com')`, u)
 	}
-	now = now.Add(appSecretCacheTTL + time.Second)
-	got, err = src.Current(ctx)
-	if err != nil || got.ClientID != "cid-admin" || got.ClientSecret != "sec-admin" {
-		t.Fatalf("ddb override: got (%+v, %v)", got, err)
+	return st
+}
+
+func TestAPIKeyStore(t *testing.T) {
+	st, ctx := testStore(t), context.Background()
+	save := func(user, kind string, ct []byte) {
+		dbtest.Exec(t, st.db, `INSERT INTO api_keys (user_id, kind, ciphertext) VALUES ($1, $2, $3)`, user, kind, ct)
 	}
+	bob := st.box.Seal(sealed.BobKey, "jesse", []byte("bob_secret"))
+	save("jesse", sealed.BobKey, bob)
+	if got, err := st.APIKey(ctx, "jesse", sealed.BobKey); err != nil || got != "bob_secret" {
+		t.Errorf("jesse's Bob key: %q %v", got, err)
+	}
+	if _, err := st.APIKey(ctx, "jesse", sealed.KiroKey); !errors.Is(err, errNoAPIKey) {
+		t.Errorf("no Kiro key: %v", err)
+	}
+	save("mallory", sealed.BobKey, bob) // copied from jesse's row
+	save("jesse", sealed.OpenAIKey, bob)
+	for user, kind := range map[string]string{"mallory": sealed.BobKey, "jesse": sealed.OpenAIKey} {
+		if got, err := st.APIKey(ctx, user, kind); err == nil || errors.Is(err, errNoAPIKey) {
+			t.Errorf("%s's copied %s opened: %q %v", user, kind, got, err)
+		}
+	}
+}
+
+func TestGitHubTokenStore(t *testing.T) {
+	st, ctx := testStore(t), context.Background()
+	now := time.Now().Truncate(time.Second)
+	if r, err := st.Get(ctx, "jesse"); r != nil || err != nil {
+		t.Fatalf("never connected: %+v %v", r, err)
+	}
+	dbtest.Exec(t, st.db, `INSERT INTO github_tokens (user_id, login, github_id, ciphertext, access_exp, refresh_exp)
+		VALUES ('jesse', 'octo', 1, $1, $2, $3)`,
+		st.box.Seal(sealed.GitHubToken, "jesse", []byte(`{"access_token":"ghu_0","refresh_token":"ghr_0"}`)), now, now.Add(time.Hour))
+	r, err := st.Get(ctx, "jesse")
+	if err != nil || r.Access != "ghu_0" || r.Refresh != "ghr_0" || r.Version != 1 || !r.AccessExp.Equal(now) || !r.LeaseUntil.IsZero() {
+		t.Fatalf("Get: %+v %v", r, err)
+	}
+	must := func(what string, want bool) func(bool, error) {
+		return func(got bool, err error) {
+			t.Helper()
+			if err != nil || got != want {
+				t.Errorf("%s: %v %v, want %v", what, got, err, want)
+			}
+		}
+	}
+	must("first lease", true)(st.Lease(ctx, "jesse", 1, now.Add(time.Minute), now))
+	must("lease while one is live", false)(st.Lease(ctx, "jesse", 1, now.Add(time.Minute), now))
+	must("lease after it ended", true)(st.Lease(ctx, "jesse", 1, now.Add(3*time.Minute), now.Add(2*time.Minute)))
+	must("lease of another version", false)(st.Lease(ctx, "jesse", 2, now.Add(time.Hour), now.Add(10*time.Minute)))
+	must("stale save", false)(st.SaveRefreshed(ctx, "jesse", 7, record{Access: "x"}))
+	must("save", true)(st.SaveRefreshed(ctx, "jesse", 1, record{Access: "ghu_1", Refresh: "ghr_1", AccessExp: now, RefreshExp: now}))
+	if err := st.MarkReauth(ctx, "jesse", 1); err != nil { // the version moved: no effect
+		t.Fatal(err)
+	}
+	if r, err = st.Get(ctx, "jesse"); err != nil || r.Access != "ghu_1" || r.Version != 2 || r.Reauth || !r.LeaseUntil.IsZero() {
+		t.Fatalf("after the refresh: %+v %v", r, err)
+	}
+	if err := st.MarkReauth(ctx, "jesse", 2); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ = st.Get(ctx, "jesse"); !r.Reauth {
+		t.Error("not marked for reauthorization")
+	}
+}
+
+func TestDynamicAppSecretAndStore(t *testing.T) {
+	st, ctx, dir := testStore(t), context.Background(), t.TempDir()
+	src := newDynamicAppSecret(st, dir)
+	write := func(name, v string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(v+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(id, secret string) {
+		t.Helper()
+		if got, err := src.Current(ctx); err != nil || got.ClientID != id || got.ClientSecret != secret {
+			t.Fatalf("got (%+v, %v), want %s/%s", got, err, id, secret)
+		}
+	}
+	if _, err := src.Current(ctx); err == nil {
+		t.Fatal("expected an error when unconfigured")
+	}
+	// A GitOps Secret, with the client ID from the environment, then from the Secret.
+	src.envCID = "cid-env"
+	write("client-secret", "sec-dir")
+	want("cid-env", "sec-dir")
+	write("client-id", "cid-file")
+	want("cid-file", "sec-dir")
+	// What an admin set up in the browser comes first.
+	dbtest.Exec(t, st.db, `INSERT INTO github_app (slug, client_id, ciphertext) VALUES ('app', 'cid-admin', $1)`,
+		st.box.Seal(sealed.GitHubApp, "", []byte("sec-admin")))
+	want("cid-admin", "sec-admin")
 }

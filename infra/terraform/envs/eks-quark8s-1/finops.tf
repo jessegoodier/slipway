@@ -1,58 +1,14 @@
-# bedrock-finops-proxy (services/bedrock-finops-proxy). DynamoDB tables, prompt-log bucket and the
-# Pod Identity role for agent-system/bedrock-finops-proxy. The ECR repo platform/bedrock-finops-proxy is in ecr.tf.
-#
-# The realtime table stores daily quota and actor activity keys with TTL; move those keys to Valkey/ElastiCache if
-# per-request DynamoDB latency or cost becomes a bottleneck.
+# Bedrock for the teams that ask for it (charts/slipway-bedrock): the proxy's role, the role it signs each call with, and the
+# prompt-log bucket. Off by default.
 variable "enable_bedrock" {
-  description = "Provision Bedrock application inference profile lookups, FinOps proxy IAM/invoker roles, prompt-log bucket, and optional Bedrock budget."
+  description = "Provision Bedrock application inference profile lookups, FinOps proxy IAM/invoker roles, prompt-log bucket, and optional Bedrock budget. Then set bedrock = true for each team in var.teams."
   type        = bool
   default     = false
 }
 
 locals {
-  finops_namespace       = "agent-system"
-  finops_service_account = "bedrock-finops-proxy"
-  prompt_log_bucket      = "${var.cluster_name}-prompt-logs-${local.account_id}"
-
+  prompt_log_bucket        = "${var.cluster_name}-prompt-logs-${local.account_id}"
   bedrock_profiles_enabled = var.enable_bedrock
-
-  finops_tables = {
-    users    = { range_key = null, ttl = false } # registry/settings: USER#<id> (workspace, GitHub), EMAIL#<email> -> id
-    ledger   = { range_key = "sk", ttl = true }  # one row per turn, 90-day TTL set by the proxy
-    realtime = { range_key = null, ttl = true }  # quota + activity counters
-    requests = { range_key = "sk", ttl = true }  # workspace-gateway request log (create/pair), 90-day TTL
-  }
-}
-
-resource "aws_dynamodb_table" "finops" {
-  for_each     = local.finops_tables
-  name         = "${var.cluster_name}-${each.key}"
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "pk"
-  range_key    = each.value.range_key
-
-  attribute {
-    name = "pk"
-    type = "S"
-  }
-  dynamic "attribute" {
-    for_each = each.value.range_key == null ? [] : [each.value.range_key]
-    content {
-      name = attribute.value
-      type = "S"
-    }
-  }
-
-  ttl {
-    enabled        = each.value.ttl
-    attribute_name = each.value.ttl ? "ttl" : ""
-  }
-
-  point_in_time_recovery { enabled = true }
-  # Users, settings, GitHub/Bob tokens, ledger: guard against both Terraform and the console/CLI.
-  deletion_protection_enabled = true
-  lifecycle { prevent_destroy = true }
-  # Encryption at rest uses the AWS-owned key (default), so the proxy needs no KMS grant for DynamoDB.
 }
 
 # Prompt and response bodies for our users only (account-wide Bedrock invocation logging stays off).
@@ -170,20 +126,16 @@ resource "aws_iam_role" "finops_proxy" {
   assume_role_policy = data.aws_iam_policy_document.pod_identity_trust.json
 }
 
-moved {
-  from = aws_eks_pod_identity_association.finops_proxy
-  to   = aws_eks_pod_identity_association.finops_proxy[0]
-}
-
+# One role for every team's proxy: each may only assume the invoker role and add prompt logs, which none can read.
 resource "aws_eks_pod_identity_association" "finops_proxy" {
-  count           = var.enable_bedrock && !var.hibernate ? 1 : 0
+  for_each        = toset([for id in local.bedrock_teams : id if !var.hibernate])
   cluster_name    = module.eks[0].cluster_name
-  namespace       = local.finops_namespace
-  service_account = local.finops_service_account
+  namespace       = "slipway-${each.key}"
+  service_account = "bedrock-finops-proxy"
   role_arn        = aws_iam_role.finops_proxy[0].arn
 }
 
-# The proxy signs each Bedrock call as a per-user session of this role (session name and tag user-id=<id>), so CUR 2.0
+# The proxy signs each Bedrock call as a per-user session of this role (session name and tag user-id=<team>-u-<user>), so CUR 2.0
 # attributes cost by caller (line_item_iam_principal, iamPrincipal/user-id). Only the proxy role may assume it, and
 # only with the tag set.
 data "aws_iam_policy_document" "bedrock_invoker_trust" {
@@ -262,21 +214,6 @@ data "aws_iam_policy_document" "finops_proxy" {
     resources = [aws_iam_role.bedrock_invoker[0].arn]
   }
   statement {
-    sid       = "ReadUsers"
-    actions   = ["dynamodb:GetItem"]
-    resources = [aws_dynamodb_table.finops["users"].arn]
-  }
-  statement {
-    sid       = "Counters"
-    actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
-    resources = [aws_dynamodb_table.finops["realtime"].arn]
-  }
-  statement {
-    sid       = "AppendLedger"
-    actions   = ["dynamodb:PutItem"]
-    resources = [aws_dynamodb_table.finops["ledger"].arn]
-  }
-  statement {
     sid       = "WritePromptLogs"
     actions   = ["s3:PutObject"]
     resources = ["${aws_s3_bucket.prompt_logs[0].arn}/prompts/*"]
@@ -300,17 +237,13 @@ moved {
 
 resource "aws_iam_role_policy" "finops_proxy" {
   count  = var.enable_bedrock ? 1 : 0
-  name   = "bedrock-dynamodb-promptlogs"
+  name   = "bedrock-promptlogs"
   role   = aws_iam_role.finops_proxy[0].name
   policy = data.aws_iam_policy_document.finops_proxy[0].json
 }
 
 output "enable_bedrock" {
   value = var.enable_bedrock
-}
-
-output "finops_tables" {
-  value = { for k, t in aws_dynamodb_table.finops : k => t.name }
 }
 
 output "finops_prompt_log_bucket" {

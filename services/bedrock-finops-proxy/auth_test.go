@@ -19,18 +19,19 @@ import (
 )
 
 func TestIdentityFromClaims(t *testing.T) {
-	id, err := identityFromClaims("actor/u-42/workspace", "u-42", "workspace", "uid-1")
-	if err != nil || id != (identity{User: "42", Atespace: "u-42", Actor: "workspace", ActorUID: "uid-1"}) {
+	id, err := identityFromClaims("acme", "actor/acme-u-42/workspace", "acme-u-42", "workspace", "uid-1")
+	if err != nil || id != (identity{User: "42", Atespace: "acme-u-42", Actor: "workspace", ActorUID: "uid-1"}) {
 		t.Fatalf("got %+v %v", id, err)
 	}
 	for name, c := range map[string][3]string{
-		"worker-for-actor": {"worker-for-actor/u-42/workspace", "u-42", "workspace"},
+		"worker-for-actor": {"worker-for-actor/acme-u-42/workspace", "acme-u-42", "workspace"},
 		"not a user space": {"actor/team-a/workspace", "team-a", "workspace"},
-		"empty user":       {"actor/u-/workspace", "u-", "workspace"},
-		"claim mismatch":   {"actor/u-42/workspace", "u-43", "workspace"},
-		"extra segment":    {"actor/u-42/workspace/x", "u-42", "workspace"},
+		"empty user":       {"actor/acme-u-/workspace", "acme-u-", "workspace"},
+		"another team":     {"actor/globex-u-42/workspace", "globex-u-42", "workspace"},
+		"claim mismatch":   {"actor/acme-u-42/workspace", "acme-u-43", "workspace"},
+		"extra segment":    {"actor/acme-u-42/workspace/x", "acme-u-42", "workspace"},
 	} {
-		if _, err := identityFromClaims(c[0], c[1], c[2], ""); err == nil {
+		if _, err := identityFromClaims("acme", c[0], c[1], c[2], ""); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -81,9 +82,9 @@ func (i *idp) sign(t *testing.T, claims map[string]any) string {
 func (i *idp) claims(mut func(map[string]any)) map[string]any {
 	now := time.Now().Unix()
 	c := map[string]any{
-		"iss": i.srv.URL, "sub": "actor/u-42/workspace", "aud": []string{"bedrock-proxy"},
+		"iss": i.srv.URL, "sub": "actor/acme-u-42/workspace", "aud": []string{"bedrock-proxy"},
 		"iat": now, "nbf": now - 300, "exp": now + 900, "jti": "j",
-		"actor.ate.dev": map[string]string{"atespace": "u-42", "actorName": "workspace", "actorUID": "uid-1"},
+		"actor.ate.dev": map[string]string{"atespace": "acme-u-42", "actorName": "workspace", "actorUID": "uid-1"},
 	}
 	if mut != nil {
 		mut(c)
@@ -93,7 +94,7 @@ func (i *idp) claims(mut func(map[string]any)) map[string]any {
 
 func TestOIDCVerifier(t *testing.T) {
 	i := newIDP(t)
-	v, err := newOIDCVerifier(i.srv.URL, "bedrock-proxy", i.caFile)
+	v, err := newOIDCVerifier("acme", i.srv.URL, "bedrock-proxy", i.caFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +110,7 @@ func TestOIDCVerifier(t *testing.T) {
 		"wrong issuer":   func(c map[string]any) { c["iss"] = "https://evil.example" },
 		"expired":        func(c map[string]any) { c["exp"] = time.Now().Add(-time.Minute).Unix() },
 		"worker token": func(c map[string]any) {
-			c["sub"] = "worker-for-actor/u-42/workspace"
+			c["sub"] = "worker-for-actor/acme-u-42/workspace"
 			delete(c, "actor.ate.dev")
 		},
 	}

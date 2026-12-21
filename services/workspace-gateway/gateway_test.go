@@ -82,7 +82,7 @@ func TestHeaderTrustAndMapping(t *testing.T) {
 	}
 	resp, body = get(t, gw.URL+"/", map[string]string{
 		"X-Forwarded-Email": "Admin@Example.com",
-		"ate-target-actor":  "u-other/workspace",
+		"ate-target-actor":  "acme-u-other/workspace",
 		"Cookie":            "_oauth2_proxy=sso; quark_pref=keep; _oauth2_proxy_csrf=x; " + noticeCookie + "=" + noticeVersion,
 	})
 	if resp.StatusCode != http.StatusOK || body != "quark page" {

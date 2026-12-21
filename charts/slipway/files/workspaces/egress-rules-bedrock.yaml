@@ -1,0 +1,12 @@
+# BEDROCK_GROUPS grant: rules added to egress-policy.yaml (same protojson form; only `rules` is used).
+#   * http bedrock-proxy: Claude Code's `Authorization: Bearer placeholder` is replaced with an actor JWT
+#     (aud bedrock-proxy). See services/bedrock-finops-proxy/README.md.
+rules:
+- http:
+    hostnames: ["BEDROCK_PROXY_HOST"]
+    ports: {numbers: [8080]}
+    effects:
+      replaceHeaders:
+      - header: Authorization
+        prefix: "Bearer "
+        actorJwt: {audiences: ["bedrock-proxy"], expirationSeconds: 900}

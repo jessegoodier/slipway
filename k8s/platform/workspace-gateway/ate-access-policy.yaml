@@ -1,8 +1,0 @@
-# Substrate global AccessPolicy (an ate-api record, not a CRD), applied by `just gateway-ate-owner`.
-# workspace-gateway creates each user's atespace, template, actor and egress policy, and CreateAtespace needs
-# global owner (cmd/ateapi/internal/authz/model.fga @ b34fbee). Owner also covers every existing atespace.
-# Revocable without an ate-api restart: `just gateway-ate-owner-revoke` (unlike --authz-bootstrap-owners).
-bindings:
-  - role: owner
-    members:
-      - user:system:serviceaccount:agent-system:workspace-gateway

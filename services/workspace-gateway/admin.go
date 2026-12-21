@@ -1,10 +1,10 @@
 package main
 
 // Admin dashboard under /quark8s/admin: workspaces, GitHub links, Bedrock spend and the request log, read straight
-// from the finops tables (finops.tf). Without Bedrock (no LEDGER_TABLE/REALTIME_TABLE) it shows everything but spend. GET /quark8s/admin is the page, GET /quark8s/admin/stats.json the same data as
+// from the database. Without Bedrock (BEDROCK_ENABLED unset) it shows everything but spend. GET /quark8s/admin is the page, GET /quark8s/admin/stats.json the same data as
 // JSON. The old /admin paths redirect here (gateway.go).
 // Only admins (ADMIN_GROUPS, persona.go) may open it.
-// The users-table projection never includes github_ct, bob_ct, kiro_ct, openrouter_ct, anthropic_ct or openai_ct (the encrypted tokens and API keys).
+// It never selects a ciphertext column (the sealed tokens and API keys).
 
 import (
 	"context"
@@ -16,43 +16,35 @@ import (
 	"os"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"shared/db"
 )
 
 const (
-	adminCacheTTL = 30 * time.Second // per replica; bounds the Scan/Query load when the page is left open
+	adminCacheTTL = 30 * time.Second // per replica; bounds the database load when the page is left open
 	adminDays     = 7
 	adminEvents   = 50
-	maxPages      = 20 // per Scan/Query; at 1 MB a page this is far more than the cluster holds
 )
 
 var startedAt = time.Now()
 
-type adminDDB interface {
-	Scan(context.Context, *dynamodb.ScanInput, ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error)
-	Query(context.Context, *dynamodb.QueryInput, ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
-	BatchGetItem(context.Context, *dynamodb.BatchGetItemInput, ...func(*dynamodb.Options)) (*dynamodb.BatchGetItemOutput, error)
-}
-
 type adminSource struct {
-	ddb                           adminDDB
-	users, reqs, ledger, realtime string
-	cap                           int                                                    // WORKSPACE_CAP
-	defaultLimit                  float64                                                // bedrock-finops-proxy's DEFAULT_DAILY_LIMIT_USD
-	templateDir                   string                                                 // template-<persona>.yaml, for the current template of each persona
-	actor                         func(context.Context, actorRef) (*ateapi.Actor, error) // nil: no live actor columns
-	now                           func() time.Time
-	mu                            sync.Mutex // held while collecting, so concurrent viewers share one read
-	cached                        *adminStats
+	db           *pgxpool.Pool
+	bedrock      bool                                                   // the slipway-bedrock add-on is installed (BEDROCK_ENABLED), so its tables are filled
+	cap          int                                                    // WORKSPACE_CAP
+	defaultLimit float64                                                // bedrock-finops-proxy's DEFAULT_DAILY_LIMIT_USD
+	templateDir  string                                                 // template-<persona>.yaml, for the current template of each persona
+	actor        func(context.Context, actorRef) (*ateapi.Actor, error) // nil: no live actor columns
+	now          func() time.Time
+	mu           sync.Mutex // held while collecting, so concurrent viewers share one read
+	cached       *adminStats
 }
 
 type adminStats struct {
@@ -61,7 +53,7 @@ type adminStats struct {
 	Started       time.Time
 	Cap, Claimed  int
 	GitHubEnabled bool
-	Bedrock       bool           // bedrock-finops-proxy's tables are set (LEDGER_TABLE, REALTIME_TABLE); false: no spend
+	Bedrock       bool           // adminSource.bedrock; false: no spend
 	Status        map[string]int // ws_status -> count
 	GitHubLinked  int
 	ActiveNow     int // workspaces with a Bedrock request in flight
@@ -73,8 +65,8 @@ type adminStats struct {
 	Days          []daySpend
 	Models        []modelSpend
 	Users         []adminUser
-	Visitors      []adminUser  // SSO visitors without a workspace (SEEN#<email>): Email, Groups, GroupsSeen, SSOSeen
-	Extras        []adminExtra // admins' extra workspaces (WS#<id>#<name>, extra.go), not deleted ones; by owner, name
+	Visitors      []adminUser  // SSO visitors without a workspace (visitors): Email, Groups, GroupsSeen, SSOSeen
+	Extras        []adminExtra // admins' extra workspaces (extra.go); by owner, name
 	Events        []adminEvent
 	SSHGroupsOff  map[string]bool // groups whose SSH is off (ssh_policy.go)
 	Problems      []string        // sources that could not be read; the rest of the page still renders
@@ -130,33 +122,6 @@ type adminEvent struct {
 	User, Email, Action, Result, Detail, Node string
 }
 
-// proj builds a ProjectionExpression with every name aliased (action, status and others are reserved words).
-func proj(attrs ...string) (*string, map[string]string) {
-	names := map[string]string{}
-	parts := make([]string, len(attrs))
-	for i, a := range attrs {
-		k := "#p" + strconv.Itoa(i)
-		names[k], parts[i] = a, k
-	}
-	return aws.String(strings.Join(parts, ", ")), names
-}
-
-func numF(item map[string]types.AttributeValue, k string) float64 {
-	v, _ := item[k].(*types.AttributeValueMemberN)
-	if v == nil {
-		return 0
-	}
-	f, _ := strconv.ParseFloat(v.Value, 64)
-	return f
-}
-
-func unix(item map[string]types.AttributeValue, k string) time.Time {
-	if v := num(item, k); v > 0 {
-		return time.Unix(v, 0)
-	}
-	return time.Time{}
-}
-
 // stats returns the cached snapshot, or collects a new one.
 func (a *adminSource) stats(ctx context.Context, g *gateway) *adminStats {
 	a.mu.Lock()
@@ -190,7 +155,7 @@ func (a *adminSource) forget() {
 
 func (a *adminSource) collect(ctx context.Context) *adminStats {
 	now := a.now().UTC()
-	st := &adminStats{Generated: a.now(), Cap: a.cap, Status: map[string]int{}, Bedrock: a.ledger != "" && a.realtime != ""}
+	st := &adminStats{Generated: a.now(), Cap: a.cap, Status: map[string]int{}, Bedrock: a.bedrock}
 	problem := func(src string, err error) {
 		slog.Error("admin", "source", src, "err", err)
 		st.Problems = append(st.Problems, src+": "+err.Error())
@@ -226,7 +191,7 @@ func (a *adminSource) collect(ctx context.Context) *adminStats {
 		run("ledger", func() error { return a.readLedger(ctx, st.Users, from, &led) })
 	}
 	var events []adminEvent
-	run("requests", func() (err error) { events, err = a.readEvents(ctx, st.Users); return })
+	run("requests", func() (err error) { events, err = a.readEvents(ctx); return })
 	if a.actor != nil {
 		run("actors", func() error { return a.readActors(ctx, st.Users) })
 	}
@@ -287,112 +252,102 @@ func (a *adminSource) collect(ctx context.Context) *adminStats {
 }
 
 func (a *adminSource) readUsers(ctx context.Context, st *adminStats) error {
-	pe, names := proj("pk", "email", "n", "ws_atespace", "ws_actor", "ws_status", "ws_updated", "ws_detail", "git_name",
-		"github_login", "github_status", "github_refresh_exp", "daily_limit_usd", "persona", "sso_groups", "sso_groups_seen",
-		"sso_seen", "user", "name", "ssh_access", "groups_off")
-	in := &dynamodb.ScanInput{TableName: &a.users, ProjectionExpression: pe, ExpressionAttributeNames: names}
-	for range maxPages {
-		out, err := a.ddb.Scan(ctx, in)
-		if err != nil {
-			return err
-		}
-		for _, it := range out.Items {
-			pk := str(it, "pk")
-			switch {
-			case pk == "META#workspaces":
-				st.Claimed = int(num(it, "n"))
-			case pk == sshPolicyKey:
-				st.SSHGroupsOff = stringSet(it, "groups_off")
-			case strings.HasPrefix(pk, "WS#") && str(it, "ws_status") != statusDeleted: // registry.go ClaimExtra
-				st.Extras = append(st.Extras, adminExtra{User: str(it, "user"), Email: str(it, "email"), Name: str(it, "name"),
-					Persona: str(it, "persona"), Status: str(it, "ws_status"), Detail: str(it, "ws_detail"),
-					Updated: unix(it, "ws_updated")})
-			case strings.HasPrefix(pk, "SEEN#"): // registry.go SetVisitorSeen
-				v := adminUser{Email: str(it, "email"), SSOSeen: unix(it, "sso_seen")}
-				if gs := str(it, "sso_groups"); gs != "" {
-					v.Groups, v.GroupsSeen = strings.Split(gs, ","), unix(it, "sso_groups_seen")
-				}
-				st.Visitors = append(st.Visitors, v)
-			case strings.HasPrefix(pk, "USER#") && str(it, "email") != "": // no email: GitHub attributes only
-				u := adminUser{User: strings.TrimPrefix(pk, "USER#"), Email: str(it, "email"),
-					atespace: str(it, "ws_atespace"), actor: str(it, "ws_actor"),
-					Status: str(it, "ws_status"), Detail: str(it, "ws_detail"), Updated: unix(it, "ws_updated"),
-					GitName: str(it, "git_name"), GitHubLogin: str(it, "github_login"),
-					GitHubStatus: str(it, "github_status"), GitHubRefreshExp: unix(it, "github_refresh_exp"),
-					LimitUSD: numF(it, "daily_limit_usd"), Persona: str(it, "persona"),
-					SSOSeen: unix(it, "sso_seen"), SSHAccess: str(it, "ssh_access")}
-				if gs := str(it, "sso_groups"); gs != "" {
-					u.Groups, u.GroupsSeen = strings.Split(gs, ","), unix(it, "sso_groups_seen")
-				}
-				if u.Persona == "" { // created before personas existed (registry.go)
-					u.Persona = defaultPersona
-				}
-				u.Ref = u.atespace + "/" + u.actor
-				if u.LimitUSD == 0 {
-					u.LimitUSD = a.defaultLimit
-				}
-				st.Status[u.Status]++
-				if u.GitHubStatus == "ok" {
-					st.GitHubLinked++
-				}
-				st.Users = append(st.Users, u)
-			}
-		}
-		if len(out.LastEvaluatedKey) == 0 {
-			return nil
-		}
-		in.ExclusiveStartKey = out.LastEvaluatedKey
+	rows, err := a.db.Query(ctx, `SELECT u.id, u.email, w.atespace, w.actor, w.status, w.detail, w.status_changed, u.git_name,
+			coalesce(g.login, ''), coalesce(g.status, ''), g.refresh_exp, u.daily_limit_usd, w.persona, u.sso_seen, u.ssh_access,
+			u.sso_groups, u.sso_groups_seen
+		FROM users u JOIN workspaces w ON w.user_id = u.id AND w.name = '' LEFT JOIN github_tokens g ON g.user_id = u.id`)
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("more than %d pages", maxPages)
+	var u adminUser
+	var groups string
+	var refreshExp, ssoSeen, groupsSeen db.Time
+	if _, err := pgx.ForEachRow(rows, []any{&u.User, &u.Email, &u.atespace, &u.actor, &u.Status, &u.Detail, &u.Updated, &u.GitName,
+		&u.GitHubLogin, &u.GitHubStatus, &refreshExp, &u.LimitUSD, &u.Persona, &ssoSeen, &u.SSHAccess, &groups, &groupsSeen}, func() error {
+		u := u
+		u.GitHubRefreshExp, u.SSOSeen, u.GroupsSeen = refreshExp.Time, ssoSeen.Time, groupsSeen.Time
+		if groups != "" {
+			u.Groups = strings.Split(groups, ",")
+		}
+		u.Ref = u.atespace + "/" + u.actor
+		if u.LimitUSD == 0 {
+			u.LimitUSD = a.defaultLimit
+		}
+		st.Status[u.Status]++
+		if u.GitHubStatus == "ok" {
+			st.GitHubLinked++
+		}
+		st.Users = append(st.Users, u)
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	rows, err = a.db.Query(ctx, `SELECT w.user_id, u.email, w.name, w.persona, w.status, w.detail, w.status_changed
+		FROM workspaces w JOIN users u ON u.id = w.user_id WHERE w.name <> ''`)
+	if err != nil {
+		return err
+	}
+	if st.Extras, err = pgx.CollectRows(rows, pgx.RowToStructByPos[adminExtra]); err != nil {
+		return err
+	}
+	st.Claimed = len(st.Users) + len(st.Extras)
+
+	rows, err = a.db.Query(ctx, `SELECT email, sso_seen, sso_groups, sso_groups_seen FROM visitors`)
+	if err != nil {
+		return err
+	}
+	var v adminUser
+	if _, err := pgx.ForEachRow(rows, []any{&v.Email, &ssoSeen, &groups, &groupsSeen}, func() error {
+		v := v
+		v.SSOSeen, v.GroupsSeen = ssoSeen.Time, groupsSeen.Time
+		if groups != "" {
+			v.Groups = strings.Split(groups, ",")
+		}
+		st.Visitors = append(st.Visitors, v)
+		return nil
+	}); err != nil {
+		return err
+	}
+	st.SSHGroupsOff, err = (&pgRegistry{db: a.db}).SSHGroupsOff(ctx)
+	return err
 }
 
-// readRealtime reads today's spend counter and the Bedrock activity counter of every user (bedrock-finops-proxy store.go).
+// readRealtime reads today's spend and the Bedrock activity of every user's main workspace (bedrock-finops-proxy store.go).
 func (a *adminSource) readRealtime(ctx context.Context, users []adminUser, day string) error {
-	type ref struct {
-		i     int
-		quota bool
+	spend := map[string]float64{}
+	rows, err := a.db.Query(ctx, `SELECT user_id, usd FROM bedrock_spend WHERE day = $1::text::date`, day)
+	if err != nil {
+		return err
 	}
-	keys := map[string]ref{}
+	var user string
+	var usd float64
+	if _, err := pgx.ForEachRow(rows, []any{&user, &usd}, func() error { spend[user] = usd; return nil }); err != nil {
+		return err
+	}
+	activity := map[actorRef]bedrockActivity{}
+	if rows, err = a.db.Query(ctx, `SELECT atespace, actor, in_flight, last_at FROM bedrock_activity`); err != nil {
+		return err
+	}
+	var ref actorRef
+	var b bedrockActivity
+	if _, err := pgx.ForEachRow(rows, []any{&ref.atespace, &ref.name, &b.InFlight, &b.Last}, func() error { activity[ref] = b; return nil }); err != nil {
+		return err
+	}
 	for i := range users { // index, never copy: the ledger goroutine writes other fields of the same elements
-		keys["quota:daily:"+users[i].User+":"+day] = ref{i, true}
-		keys["actor:activity:"+users[i].atespace+"/"+users[i].actor] = ref{i, false}
-	}
-	var pending []map[string]types.AttributeValue
-	for k := range keys {
-		pending = append(pending, key(k))
-	}
-	pe, names := proj("pk", "spend_usd", "in_flight", "last_ts")
-	for tries := 0; len(pending) > 0; tries++ {
-		if tries == 5 {
-			return fmt.Errorf("%d keys still unprocessed", len(pending))
-		}
-		batch := pending[:min(len(pending), 100)]
-		out, err := a.ddb.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]types.KeysAndAttributes{
-			a.realtime: {Keys: batch, ProjectionExpression: pe, ExpressionAttributeNames: names}}})
-		if err != nil {
-			return err
-		}
-		pending = append(pending[len(batch):], out.UnprocessedKeys[a.realtime].Keys...)
-		for _, it := range out.Responses[a.realtime] {
-			r, ok := keys[str(it, "pk")]
-			if !ok {
-				continue
-			}
-			if r.quota {
-				users[r.i].TodayUSD = numF(it, "spend_usd")
-				continue
-			}
-			users[r.i].LastActive = unix(it, "last_ts")
-			// A crashed proxy pod leaks +1 (store.go); an hour without a start or end means nothing is running.
-			if a.now().Sub(users[r.i].LastActive) < time.Hour {
-				users[r.i].InFlight = num(it, "in_flight")
-			}
+		u := &users[i]
+		u.TodayUSD = spend[u.User]
+		act := activity[actorRef{u.atespace, u.actor}]
+		u.LastActive = act.Last
+		// A crashed proxy pod leaks +1 (store.go); an hour without a start or end means nothing is running.
+		if a.now().Sub(act.Last) < staleInFlight {
+			u.InFlight = act.InFlight
 		}
 	}
 	return nil
 }
 
-var personaOf = regexp.MustCompile(`^workspace-([a-z0-9-]+)-v\d+$`) // template metadata.name, as scripts/workspace.py
+var personaOf = regexp.MustCompile(`^workspace-([a-z0-9-]+)-v\d+$`) // template metadata.name, as the chart names them
 
 // readActors reads each workspace actor from ate-api (template, state, worker) and the template its persona pins now.
 func (a *adminSource) readActors(ctx context.Context, users []adminUser) error {
@@ -440,94 +395,66 @@ type ledgerAgg struct {
 	models           map[string]*modelSpend
 }
 
-func (t *tokenCounts) add(it map[string]types.AttributeValue) {
-	t.Input += num(it, "input_tokens")
-	t.Output += num(it, "output_tokens")
-	t.CacheRead += num(it, "cache_read_tokens")
-	t.CacheWrite += num(it, "cache_write_tokens")
-}
-
-// readLedger sums each user's ledger rows since from (one row per Bedrock call, pk USER#<id>, sk TS#<rfc3339>#<req>).
+// readLedger sums the ledger (one row per Bedrock call) since from, by user, day and model.
 func (a *adminSource) readLedger(ctx context.Context, users []adminUser, from time.Time, agg *ledgerAgg) error {
 	agg.days, agg.models = map[string]*daySpend{}, map[string]*modelSpend{}
-	pe, names := proj("sk", "model_id", "cost_usd", "status", "input_tokens", "output_tokens", "cache_read_tokens",
-		"cache_write_tokens")
-	names["#pk"], names["#sk"] = "pk", "sk"
-	for i := range users {
-		in := &dynamodb.QueryInput{TableName: &a.ledger, ProjectionExpression: pe, ExpressionAttributeNames: names,
-			KeyConditionExpression: aws.String("#pk = :p AND #sk >= :from"),
-			ExpressionAttributeValues: map[string]types.AttributeValue{
-				":p": s("USER#" + users[i].User), ":from": s("TS#" + from.Format(time.RFC3339))}}
-		for page := 0; ; page++ {
-			if page == maxPages {
-				return fmt.Errorf("USER#%s: more than %d pages", users[i].User, maxPages)
-			}
-			out, err := a.ddb.Query(ctx, in)
-			if err != nil {
-				return err
-			}
-			for _, it := range out.Items {
-				cost := numF(it, "cost_usd")
-				users[i].WeekUSD += cost
-				users[i].Requests7d++
-				agg.requests++
-				if num(it, "status") >= 400 {
-					agg.errors++
-				}
-				agg.tokens.add(it)
-				if sk := str(it, "sk"); len(sk) >= 13 {
-					d := agg.days[sk[3:13]]
-					if d == nil {
-						d = &daySpend{}
-						agg.days[sk[3:13]] = d
-					}
-					d.USD += cost
-					d.Requests++
-				}
-				m := agg.models[str(it, "model_id")]
-				if m == nil {
-					m = &modelSpend{Model: str(it, "model_id")}
-					agg.models[m.Model] = m
-				}
-				m.USD += cost
-				m.Requests++
-				m.Tokens.add(it)
-			}
-			if len(out.LastEvaluatedKey) == 0 {
-				break
-			}
-			in.ExclusiveStartKey = out.LastEvaluatedKey
-		}
+	byUser := map[string]*adminUser{}
+	for i := range users { // index, never copy (see readRealtime)
+		byUser[users[i].User] = &users[i]
 	}
-	return nil
+	rows, err := a.db.Query(ctx, `SELECT user_id, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), model_id, sum(cost_usd), count(*),
+			count(*) FILTER (WHERE status >= 400), sum(input_tokens)::bigint, sum(output_tokens)::bigint,
+			sum(cache_read_tokens)::bigint, sum(cache_write_tokens)::bigint
+		FROM bedrock_ledger WHERE at >= $1 GROUP BY 1, 2, 3`, from)
+	if err != nil {
+		return err
+	}
+	var user, day, model string
+	var cost float64
+	var requests, errs int
+	var t tokenCounts
+	_, err = pgx.ForEachRow(rows, []any{&user, &day, &model, &cost, &requests, &errs, &t.Input, &t.Output, &t.CacheRead, &t.CacheWrite}, func() error {
+		if u := byUser[user]; u != nil {
+			u.WeekUSD += cost
+			u.Requests7d += requests
+		}
+		agg.requests += requests
+		agg.errors += errs
+		agg.tokens.add(t)
+		d := agg.days[day]
+		if d == nil {
+			d = &daySpend{}
+			agg.days[day] = d
+		}
+		d.USD += cost
+		d.Requests += requests
+		m := agg.models[model]
+		if m == nil {
+			m = &modelSpend{Model: model}
+			agg.models[model] = m
+		}
+		m.USD += cost
+		m.Requests += requests
+		m.Tokens.add(t)
+		return nil
+	})
+	return err
 }
 
-// readEvents returns the newest request-log rows (registry.go Log) across all users, "-" (cap reached) included.
-func (a *adminSource) readEvents(ctx context.Context, users []adminUser) ([]adminEvent, error) {
-	pe, names := proj("sk", "email", "action", "result", "detail", "node")
-	names["#pk"] = "pk"
-	ids := []string{"-"}
-	for i := range users { // index, never copy (see readRealtime)
-		ids = append(ids, users[i].User)
+func (t *tokenCounts) add(o tokenCounts) {
+	t.Input += o.Input
+	t.Output += o.Output
+	t.CacheRead += o.CacheRead
+	t.CacheWrite += o.CacheWrite
+}
+
+// readEvents returns the newest request-log rows (registry.go Log).
+func (a *adminSource) readEvents(ctx context.Context) ([]adminEvent, error) {
+	rows, err := a.db.Query(ctx, `SELECT at, user_id, email, action, result, detail, node FROM requests ORDER BY at DESC, id DESC LIMIT $1`, adminEvents)
+	if err != nil {
+		return nil, err
 	}
-	var events []adminEvent
-	for _, id := range ids {
-		out, err := a.ddb.Query(ctx, &dynamodb.QueryInput{TableName: &a.reqs, ProjectionExpression: pe,
-			ExpressionAttributeNames: names, KeyConditionExpression: aws.String("#pk = :p"),
-			ExpressionAttributeValues: map[string]types.AttributeValue{":p": s("USER#" + id)},
-			ScanIndexForward:          aws.Bool(false), Limit: aws.Int32(adminEvents)})
-		if err != nil {
-			return nil, err
-		}
-		for _, it := range out.Items {
-			ts, _, _ := strings.Cut(str(it, "sk"), "#")
-			t, _ := time.Parse(time.RFC3339Nano, ts)
-			events = append(events, adminEvent{Time: t, User: id, Email: str(it, "email"), Action: str(it, "action"),
-				Result: str(it, "result"), Detail: str(it, "detail"), Node: str(it, "node")})
-		}
-	}
-	sort.Slice(events, func(i, j int) bool { return events[i].Time.After(events[j].Time) })
-	return events[:min(len(events), adminEvents)], nil
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[adminEvent])
 }
 
 func (g *gateway) serveAdmin(w http.ResponseWriter, r *http.Request, email string) {
@@ -567,7 +494,7 @@ func (g *gateway) serveAdmin(w http.ResponseWriter, r *http.Request, email strin
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'")
 		v := groupsView{Generated: st.Generated, Problems: st.Problems, People: people, Groups: groups,
-			SSHMode: g.sshMode, SSHAdmins: g.admins, SSHGroupsOff: st.SSHGroupsOff}
+			SSHMode: g.sshMode, SSHAdmins: g.admins, SSHGroupsOff: st.SSHGroupsOff, recordsGroup: g.recordsGroup}
 		if err := groupsPage.Execute(w, v); err != nil {
 			slog.Error("groups page", "err", err)
 		}

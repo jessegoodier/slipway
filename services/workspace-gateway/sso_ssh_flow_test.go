@@ -259,7 +259,7 @@ func TestPreCreationSSHKeysInjectedOnProvision(t *testing.T) {
 }
 
 func TestSSHKeysSuspendedQueuesAndReadyMergesGitHub(t *testing.T) {
-	ws := &workspace{User: "jane", Ref: actorRef{"u-jane", "workspace"}, Status: statusReady, GitHubLogin: "janedev"}
+	ws := &workspace{User: "jane", Ref: actorRef{"acme-u-jane", "workspace"}, Status: statusReady, GitHubLogin: "janedev"}
 	reg := &memRegistry{limit: 5, ws: map[string]*workspace{"jane@example.org": ws}}
 	prov := &fakeProv{}
 	g := newGateway("X-Forwarded-Email", reg, prov, 8080, &routerDialer{})

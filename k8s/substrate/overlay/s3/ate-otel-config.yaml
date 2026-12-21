@@ -1,0 +1,21 @@
+# Replacement for manifests/ate-install/ate-otel-config.yaml (same name; the
+# overlay lists this file instead of the base one, and ate-setup applies it first
+# via otelConfigPath() under the aws profile this overlay stands in for). There is no OTLP collector yet, so
+# nothing may try to export to one:
+#   - traces/metrics push exporters off. Metrics keep the Prometheus scrape
+#     endpoint (OTEL_METRICS_EXPORTER=prometheus); logs default to stdout.
+#   - endpoint empty: the controller then sets none on worker pods and
+#     atenet-router passes "" to --otlp-collector-address, which disables
+#     Envoy-side tracing.
+# Set OTEL_EXPORTER_OTLP_ENDPOINT once an OTLP/ADOT collector is deployed.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ate-otel-config
+  namespace: ate-system
+data:
+  OTEL_EXPORTER_OTLP_ENDPOINT: ""
+  OTEL_TRACES_EXPORTER: none
+  OTEL_METRICS_EXPORTER: prometheus
+  ATE_WORKER_OTEL_TRACES_EXPORTER: none
+  ATE_WORKER_OTEL_METRICS_EXPORTER: none

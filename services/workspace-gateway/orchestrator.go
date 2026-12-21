@@ -37,7 +37,7 @@ func (c workspaceConfig) UIName() string {
 }
 
 // Immutable template variants share the persona image/version. Keep the prefix order
-// in sync with scripts/workspace.py and scripts/kind.py. An empty UI is legacy Quark.
+// in sync with charts/slipway/templates/_workspaces.tpl. An empty UI is legacy Quark.
 func (c workspaceConfig) prefix() string {
 	prefix := ""
 	if c.Orchestrator == "t3" || c.Orchestrator == "paperclip" {

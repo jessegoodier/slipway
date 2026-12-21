@@ -17,10 +17,11 @@ import (
 
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+
+	"shared/db"
+	"shared/team"
 )
 
 func env(k, def string) string {
@@ -46,6 +47,11 @@ func main() {
 		slog.Error("bad MODEL_PROFILES", "err", err)
 		os.Exit(2)
 	}
+	id, err := team.Parse(os.Getenv("TEAM"))
+	if err != nil {
+		slog.Error("bad TEAM", "err", err)
+		os.Exit(2)
+	}
 	region := env("BEDROCK_REGION", "us-east-1")
 	limit, err := strconv.ParseFloat(env("DEFAULT_DAILY_LIMIT_USD", "10"), 64)
 	if err != nil || limit <= 0 {
@@ -53,7 +59,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	auth, err := newOIDCVerifier(env("ACTOR_JWT_ISSUER", "https://idp.ate-system.svc"),
+	auth, err := newOIDCVerifier(id, env("ACTOR_JWT_ISSUER", "https://idp.ate-system.svc"),
 		env("ACTOR_JWT_AUDIENCE", "bedrock-proxy"), os.Getenv("ACTOR_JWT_CA_FILE"))
 	if err != nil {
 		slog.Error("jwt verifier", "err", err)
@@ -65,20 +71,15 @@ func main() {
 		os.Exit(1)
 	}
 	bucket := os.Getenv("PROMPT_LOG_BUCKET")
-	ddb := dynamodb.NewFromConfig(cfg, func(o *dynamodb.Options) {
-		if os.Getenv("LOCAL_DYNAMODB") == "true" {
-			endpoint := "http://127.0.0.1:5000"
-			o.BaseEndpoint = &endpoint
-			// Only DynamoDB uses the local tunnel. STS, Bedrock, and S3 keep Pod Identity.
-			o.Credentials = credentials.NewStaticCredentialsProvider("minimal", "minimal", "")
-		}
-	})
+	pool, err := db.Open(context.Background())
+	if err != nil {
+		slog.Error("database", "err", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
 	p := &proxy{
-		auth: auth,
-		store: &awsStore{
-			ddb: ddb, s3: s3.NewFromConfig(cfg),
-			users: mustEnv("USERS_TABLE"), ledger: mustEnv("LEDGER_TABLE"), realtime: mustEnv("REALTIME_TABLE"), bkt: bucket,
-		},
+		auth:         auth,
+		store:        &pgStore{db: pool, s3: s3.NewFromConfig(cfg), bkt: bucket},
 		upstream:     env("BEDROCK_ENDPOINT", "https://bedrock-runtime."+region+".amazonaws.com"),
 		region:       region,
 		creds:        newUserCreds(sts.NewFromConfig(cfg), mustEnv("BEDROCK_INVOKER_ROLE_ARN")).For,

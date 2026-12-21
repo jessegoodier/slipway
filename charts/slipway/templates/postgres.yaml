@@ -1,0 +1,194 @@
+{{- $v := .Values }}
+{{- $pg := $v.postgres }}
+{{- if $pg.bundled }}
+# The team's database: one replica. Its volume, and the backups', outlive the release.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "postgres") | nindent 4 }}
+data:
+  # Runs once, on an empty volume. The gateway's login owns the database; the others get only what the gateway grants them
+  # when it migrates the schema (services/shared/db).
+  logins.sh: |
+    set -eu
+    login() {
+      psql -v ON_ERROR_STOP=1 -U postgres -d postgres -v name="$1" -v password="$2" <<'SQL'
+    CREATE ROLE :"name" LOGIN PASSWORD :'password';
+    SQL
+    }
+    login {{ $pg.users.gateway }} "$(cat /run/passwords/gateway-password)"
+    login {{ $pg.users.credentials }} "$(cat /run/passwords/credentials-password)"
+    login {{ $pg.users.ssh }} "$(cat /run/passwords/ssh-password)"
+    login {{ $pg.users.bedrock }} "$(cat /run/passwords/bedrock-password)"
+    psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
+      -c 'CREATE DATABASE {{ $pg.database }} OWNER {{ $pg.users.gateway }}' \
+      -c 'REVOKE ALL ON DATABASE {{ $pg.database }} FROM PUBLIC' \
+      -c 'GRANT CONNECT ON DATABASE {{ $pg.database }} TO {{ $pg.users.credentials }}, {{ $pg.users.ssh }}, {{ $pg.users.bedrock }}'
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "postgres") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    app: postgres
+  ports:
+    - { name: postgres, port: 5432, targetPort: postgres }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "postgres") | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: postgres
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels: # no chart version: a new one must not restart the database
+        app: postgres
+        app.kubernetes.io/name: postgres
+    spec:
+      {{- include "slipway.pod" (dict "root" . "name" "postgres") | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: postgres
+          image: {{ include "slipway.image" (dict "root" . "name" "postgres") }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          ports:
+            - { name: postgres, containerPort: 5432 }
+          env:
+            - { name: POSTGRES_PASSWORD_FILE, value: /run/passwords/superuser-password }
+            - { name: POSTGRES_INITDB_ARGS, value: --auth-host=scram-sha-256 }
+          startupProbe:
+            exec: { command: [pg_isready, -h, 127.0.0.1, -U, postgres] }
+            periodSeconds: 2
+            failureThreshold: 150
+          readinessProbe:
+            exec: { command: [pg_isready, -h, 127.0.0.1, -U, postgres] }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            {{- include "slipway.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql }
+            - { name: run, mountPath: /var/run/postgresql }
+            - { name: tmp, mountPath: /tmp }
+            - { name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true }
+            - { name: passwords, mountPath: /run/passwords, readOnly: true }
+            {{- if $pg.backup.enabled }}
+            - { name: backup, mountPath: /backup, readOnly: true } # to restore from
+            {{- end }}
+      volumes:
+        {{- if $pg.backup.enabled }}
+        - name: backup
+          persistentVolumeClaim: { claimName: postgres-backup }
+        {{- end }}
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: init
+          configMap: { name: postgres }
+        - name: passwords
+          secret: { secretName: {{ $pg.existingSecret }}, defaultMode: 0440 }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $pg.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests: { storage: {{ $pg.storage }} }
+{{- if $pg.backup.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-backup
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "postgres-backup") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $pg.backup.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests: { storage: {{ $pg.backup.storage }} }
+---
+# Restore: docs/install.md "Restore the database".
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: postgres-backup
+  labels:
+    {{- include "slipway.labels" (dict "root" . "name" "postgres-backup") | nindent 4 }}
+spec:
+  schedule: {{ $pg.backup.schedule | quote }}
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  successfulJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      template:
+        metadata:
+          labels:
+            {{- include "slipway.labels" (dict "root" . "name" "postgres-backup") | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          {{- include "slipway.pod" (dict "root" . "name" "postgres-backup" "beside" "postgres") | nindent 10 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            fsGroup: 999
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: pg-dump
+              image: {{ include "slipway.image" (dict "root" . "name" "postgres") }}
+              imagePullPolicy: {{ $v.image.pullPolicy }}
+              command: [bash, -euc]
+              args:
+                - |
+                  umask 077
+                  file=/backup/slipway-$(date -u +%Y%m%dT%H%M%SZ).dump
+                  pg_dump --format=custom --file="$file.part"
+                  mv "$file.part" "$file"
+                  ls -1t /backup/slipway-*.dump | tail -n +{{ add1 (int $pg.backup.keep) }} | xargs -r rm --
+                  ls -l /backup
+              env:
+                {{- include "slipway.dbEnv" (dict "root" . "login" "gateway") | nindent 16 }}
+              resources:
+                requests: { cpu: 50m, memory: 64Mi }
+                limits: { memory: 256Mi }
+              securityContext:
+                {{- include "slipway.containerSecurity" . | nindent 16 }}
+              volumeMounts:
+                - { name: backup, mountPath: /backup }
+          volumes:
+            - name: backup
+              persistentVolumeClaim: { claimName: postgres-backup }
+{{- end }}
+{{- end }}

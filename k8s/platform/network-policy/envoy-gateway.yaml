@@ -23,14 +23,14 @@ spec:
               control-plane: envoy-gateway
       ports:
         - { port: 18000, protocol: TCP }
-    # Route backends; keep in step with the HTTPRoutes (oauth2-proxy values, website).
+    # Route backends: every team's oauth2-proxy (charts/slipway), and the website.
     - to:
         - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: oauth2-proxy
+            matchExpressions:
+              - { key: slipway.dev/team, operator: Exists }
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: oauth2-proxy
+              app: oauth2-proxy
       ports:
         - { port: 4180, protocol: TCP }
     - to:
@@ -65,12 +65,12 @@ spec:
     # rotate, so the VPC CIDR). failurePolicy Ignore: if this breaks, pods lose zone labels, nothing fails.
     - from:
         - ipBlock:
-            cidr: 10.42.0.0/16
+            cidr: CLUSTER_NETWORK
       ports:
         - { port: 9443, protocol: TCP }
   egress:
     - to:
         - ipBlock:
-            cidr: 172.20.0.1/32 # kube API ClusterIP
+            cidr: KUBE_API
       ports:
         - { port: 443, protocol: TCP }

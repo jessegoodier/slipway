@@ -3,28 +3,18 @@ package main
 import (
 	"fmt"
 	"net/http"
-	"os"
-	"regexp"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-// The deployed PERSONA_GROUPS (k8s/platform/workspace-gateway/deployment.yaml) parses against the real templates, gives
-// each group the persona we expect, and every group in it can sign in (oauth2-proxy's allowed_groups).
-func TestDeployedPersonaGroups(t *testing.T) {
-	dep, err := os.ReadFile("../../k8s/platform/workspace-gateway/deployment.yaml")
+// Rules as the chart writes them (personaGroups) parse against its templates and give each group the persona we expect.
+func TestPersonaGroups(t *testing.T) {
+	ps, err := loadPersonas(testTemplates, defaultPersona)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`- name: PERSONA_GROUPS\s+value: (\S+)`).FindSubmatch(dep)
-	if m == nil {
-		t.Fatal("no PERSONA_GROUPS in deployment.yaml")
-	}
-	ps, err := loadPersonas("../../k8s/workspaces", defaultPersona)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tm, err := parseTeams(string(m[1]), ps)
+	tm, err := parseTeams("quark8s_profile_engineering=engineering", ps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,19 +29,6 @@ func TestDeployedPersonaGroups(t *testing.T) {
 	} {
 		if got := tm.pick([]string{groups}, ps.def); got != want {
 			t.Errorf("groups %s: persona %q, want %q", groups, got, want)
-		}
-	}
-	values, err := os.ReadFile("../../k8s/platform/oauth2-proxy/values.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	allowed := regexp.MustCompile(`allowed_groups = \[([^\]]*)\]`).FindSubmatch(values)
-	if allowed == nil {
-		t.Fatal("no allowed_groups in oauth2-proxy values.yaml")
-	}
-	for _, r := range tm.rules() {
-		if !strings.Contains(string(allowed[1]), `"`+r.Group+`"`) {
-			t.Errorf("%s maps to %s but is not in oauth2-proxy's allowed_groups", r.Group, r.Persona)
 		}
 	}
 }
@@ -84,7 +61,7 @@ func TestAdvancedPagePersonaRules(t *testing.T) {
 }
 
 func TestT3Pairing(t *testing.T) {
-	ps, err := loadPersonas("../../k8s/workspaces", defaultPersona)
+	ps, err := loadPersonas(testTemplates, defaultPersona)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +88,7 @@ func TestT3Pairing(t *testing.T) {
 	if got := rec.Header().Get("Location"); got != "/pair#token=ABC123TOKEN" {
 		t.Fatalf("pairBrowser Location = %q, want /pair#token=ABC123TOKEN", got)
 	}
-	if len(prov.t3Refs) != 1 || prov.t3Refs[0] != (actorRef{atespace: "u-jane-doe", name: actorName}) {
+	if len(prov.t3Refs) != 1 || prov.t3Refs[0] != (actorRef{atespace: "acme-u-jane-doe", name: actorName}) {
 		t.Fatalf("T3Pair called with %v", prov.t3Refs)
 	}
 
@@ -122,5 +99,28 @@ func TestT3Pairing(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "does not support T3 Code pairing") {
 		t.Fatalf("pairBrowser 404 body did not explain unsupported image: %s", rec.Body.String())
+	}
+}
+
+func TestRecordsGroup(t *testing.T) {
+	g := &gateway{groupsHeader: "X-Forwarded-Groups", signIn: parseAdminGroups("acme_users"), admins: parseAdminGroups("acme_admins"),
+		multi: parseAdminGroups("acme_multi"), bedrockGroups: parseAdminGroups("acme_bedrock"),
+		teams: teams{{group: "acme_eng", persona: "engineering"}}}
+	for group, want := range map[string]bool{
+		"acme_users": true, "acme_admins": true, "acme_multi": true, "acme_bedrock": true, "acme_eng": true, "quark8s_x": true,
+		"": false, "hr": false, "acme": false, "ACME_USERS": false, "xquark8s_users": false, "globex_users": false,
+	} {
+		if got := g.recordsGroup(group); got != want {
+			t.Errorf("recordsGroup(%q) = %v, want %v", group, got, want)
+		}
+	}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("X-Forwarded-Groups", "hr, acme_eng,acme_admins")
+	r.Header.Add("X-Forwarded-Groups", "acme_eng,payroll")
+	if got := g.storedGroups(r); got != "acme_admins,acme_eng" {
+		t.Errorf("storedGroups %q", got)
+	}
+	if got := g.storedGroups(httptest.NewRequest("GET", "/", nil)); got != "" {
+		t.Errorf("storedGroups without a header %q", got)
 	}
 }

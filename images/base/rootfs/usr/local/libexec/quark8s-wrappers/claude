@@ -3,7 +3,7 @@
 # workspace. The real binary is /usr/local/libexec/claude/claude (Containerfile).
 #
 # A user saves the key on /quark8s/settings. The gateway then adds egress rules for their workspaces
-# (k8s/workspaces/egress-rules-anthropic.yaml) that replace `x-api-key` on api.anthropic.com with the real key.
+# (charts/slipway/files/workspaces/egress-rules-anthropic.yaml) that replace `x-api-key` on api.anthropic.com with the real key.
 # Claude Code sends that header when ANTHROPIC_API_KEY is set, so this wrapper sets
 # ANTHROPIC_API_KEY=sk-ant-placeholder, but only when egress puts a working key in. Without the rules the placeholder
 # would reach Anthropic, which answers 401, and subscription sign-ins (`claude auth login`) should be left alone.

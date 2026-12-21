@@ -1,5 +1,5 @@
-# kube-prometheus-stack (`just monitoring`, minimal: `just monitoring-minimal`). In-cluster only: no ingress, reach
-# Grafana with `just grafana` (minimal: `just grafana-minimal`). Admins see
+# kube-prometheus-stack (`just monitoring`). In-cluster only: no ingress, reach
+# Grafana with `just grafana` (kind: `just kind-grafana`). Admins see
 # the main numbers on /quark8s/admin/resources, which queries Prometheus (services/workspace-gateway/resources.go).
 # Main use: size workspaces from real usage, e.g.
 #   max_over_time(container_memory_working_set_bytes{namespace="ate-workspaces",container="worker"}[7d])

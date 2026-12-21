@@ -1,5 +1,24 @@
 # Agent notes
 
+## Layout: platform, team, add-ons
+
+Design and reasons: docs/multi-team-helm.md. Installing: docs/install.md.
+
+- **`charts/slipway` is one team.** It creates only namespaced objects, never generates a Secret, and neither it nor the services
+  it runs may use a cloud provider. `scripts/chart_test.py` enforces this. AWS belongs in `charts/slipway-bedrock`,
+  `services/bedrock-finops-proxy`, `infra/terraform` and the recipes that use Terraform's outputs.
+- **`scripts/slipway_platform.py` is the cluster**: Substrate, team registration, the worker pool and cluster NetworkPolicies,
+  from `platform.yaml`. Anything cluster-scoped goes there, not in a chart.
+- **Every name that Substrate shares across the cluster comes from the team id**: namespace, atespace, credential host, SPIFFE id.
+  Use `services/shared/team` in Go and `Team` in slipway_platform.py; they must agree. Code that takes an atespace or a SPIFFE id
+  from outside must refuse other teams'.
+- **Images default to `ghcr.io/jessegoodier/slipway`** and every one can be overridden in values.
+- `platform.yaml` and `teams/` are the operator's and git-ignored. Don't commit them.
+- The database schema is `services/shared/db/migrations`, owned by workspace-gateway. Add a migration, never edit one. Each login's
+  rights are in `services/shared/db/db.go`. Secrets are stored only through `services/shared/sealed`.
+- A change to a service or chart ships only with a higher `appVersion` / `version` in its `Chart.yaml`: `publish.yml` never
+  overwrites a published one.
+
 ## Bedrock models: always through an application inference profile
 
 Never call a Bedrock model directly or through a system profile (`us.`/`global.`). Every call goes through a
@@ -30,21 +49,20 @@ Every page quark8s serves itself (settings, admin, notices, errors, anything new
   `adminBar(<path>)` for admin pages) + content + `pageEnd`, with `pageCSS` classes (`.box`, `.btn`, `.flash`, `.pill`,
   `.desc`, ...) and the Primer dark palette variables, not a page-local palette. Page-specific CSS may add layout but uses
   those variables.
-- **Admin pages** check `isAdmin` in the gateway: membership in an `ADMIN_GROUPS` SSO group (`quark8s_admins`;
-  oauth2-proxy's `allowed_groups` also let `quark8s_users` and the team groups in, so being signed in is not enough).
+- **Admin pages** check `isAdmin` in the gateway: membership in an `ADMIN_GROUPS` SSO group (`adminGroups` in the
+  chart; oauth2-proxy's `allowedGroups` let others in too, so being signed in is not enough).
   They get a link in the Admin section of the settings nav and in `adminBar`.
 - **Advanced settings** (`/quark8s/settings/advanced`: Quark app pairing, creating extra workspaces, SSH keys) are admins
   only, the same `isAdmin` check (`adminGroups`, services/workspace-gateway/persona.go). Whether to open app pairing to all
   users (`quark8s_users`) is TBD; don't widen or drop that gate until it is decided.
 - **Extra workspaces** that already exist (listing, opening, updating, deleting) follow `mayUseExtraWorkspaces`
-  (`extraWorkspaceAccess`, persona.go): admins, plus `MULTI_WORKSPACE_GROUPS` (`quark8s_multi_workspaces`, a placeholder
-  nobody is in yet). Code that lists or acts on a user's workspaces must handle more than one for any user, not only admins.
+  (`extraWorkspaceAccess`, persona.go): admins, plus `MULTI_WORKSPACE_GROUPS` (`multiWorkspaceGroups` in the chart). Code that lists or acts on a user's workspaces must handle more than one for any user, not only admins.
 - **Dashboard** (`/quark8s/dashboard`, where `/quark8s` lands): each workspace's orchestrator, tools, persona and version, and a self-service
   update to the version its persona pins (services/workspace-gateway/dashboard.go). Its notes come from
-  `k8s/workspaces/changelog.yaml` (drafted by `scripts/image-changelog.py` in each image bump; edit it for users) and
-  `k8s/workspaces/image-versions.yaml` (written by `scripts/image-push.py`).
+  `charts/slipway/files/workspaces/changelog.yaml` (drafted by `scripts/image-changelog.py` in each image bump; edit it for users)
+  and the chart's `workspaces.version` (written by `scripts/image-pin.py`).
 - **SSH gateway access** also requires admin membership. Group and user settings can further restrict access.
-  `SSH_ACCESS` selects the transport (`disabled` by default).
+  `ssh.enabled` in the chart turns it on (off by default), and `ssh.service` and `ssh.from` decide who can connect.
 
 ## Provisioning rules
 
@@ -58,9 +76,9 @@ Every page quark8s serves itself (settings, admin, notices, errors, anything new
 - Bedrock is a separate SSO grant. At claim time check `BEDROCK_GROUPS` against authenticated groups,
   default deny. Only granted workspaces get both `bedrock-env.yaml` and `egress-rules-bedrock.yaml`.
   Never infer a grant from admin access, tool selection, a submitted form or an orchestrator.
-- Keep immutable template variants in sync across gateway, kind and EKS fleet updates. The name is
-  optional `t3-` or `paperclip-`, then optional `br-`, then the versioned persona template name. Bump the underlying
-  template version when changing shared variant settings. See docs/personas.md.
+- Every persona's template is rendered from `charts/slipway/files/workspaces/template.yaml`, and its name ends in a checksum of
+  the result, so any change gives a new name. The gateway adds a variant prefix: optional `t3-` or `paperclip-`, then optional
+  `br-`. See docs/personas.md.
 - Paperclip runs privately on loopback with its own embedded PostgreSQL under the workspace home.
   Keep the read-only probe in `images/base/paperclip/activity.mjs` aligned with the pinned server.
   Use `/quark8s/ready` for Paperclip readiness. Verify wake deadlines with the image smoke test. Send only aggregate activity and deadlines to
@@ -90,19 +108,20 @@ Every namespace we run workloads in is default deny, ingress and egress, except 
 (k8s/platform/network-policy/baseline.yaml). Model in docs/architecture.md "Network security". When you add or change a
 workload:
 
-- **New namespace:** copy a `default-deny` + `allow-dns` pair in baseline.yaml for it. Not ate-system (Substrate's) or
-  kube-system.
-- **New service of ours:** its `networkpolicy.yaml` next to its deployment, `policyTypes: [Ingress, Egress]`, a header
-  comment listing every peer and why. Ingress names the caller by namespace + pod labels. Egress names in-cluster peers
-  the same way, plus only what it needs from: the Pod Identity agent (`169.254.170.23/32:80`), the kube API ClusterIP
-  (`172.20.0.1/32:443`, only if it really uses the kube API), and public HTTPS (`0.0.0.0/0` minus the private/link-local
-  `except` list copied from an existing policy, port 443). Never `10.42.0.0/16` or a whole namespace unless the comment
-  says why (Prometheus scraping, API-server webhooks). Add it to the `netpol` recipe (ate.just) and update the
-  caller's egress rule too: both ends must allow a flow.
+- **New namespace:** copy a `default-deny` + `allow-dns` pair in baseline.yaml for it. Not for a team's (its release brings
+  them), ate-system (Substrate's) or kube-system.
+- **New service of ours:** a policy in the chart's `templates/networkpolicies.yaml`, `policyTypes: [Ingress, Egress]`, a
+  comment listing every peer and why. Ingress names the caller by pod labels, plus namespace if it is outside the team. Egress
+  names in-cluster peers the same way, plus only what it needs of public HTTPS (the helper in `_network.tpl`, which leaves out
+  private and link-local ranges). No addresses of one cluster or cloud: what differs per cluster is a value. Never a whole
+  network or namespace unless the comment says why (Prometheus scraping, API-server webhooks). Update the caller's egress rule
+  too: both ends must allow a flow.
+- **Cluster-wide rules** are in k8s/platform/network-policy. `KUBE_API` and `CLUSTER_NETWORK` in them are placeholders that
+  slipway_platform.py fills in.
 - **Third-party chart:** its rules go in k8s/platform/network-policy/. Find what it dials before writing them (netstat
   from an ephemeral container in the pod, as scripts/netpol-probe.py does) and note the date you observed it.
-- **Ports are the pod's container port,** not the Service port (`idp:443` is pod `:8443`). vpc-cni matches a Service's
-  ClusterIP for podSelector rules and for an `ipBlock` of that ClusterIP; a VPC-CIDR `ipBlock` does not cover ClusterIPs.
+- **Ports are the pod's container port,** not the Service port (`idp:443` is pod `:8443`). CNIs differ in
+  whether an `ipBlock` is checked before or after a ClusterIP is translated, so name both addresses.
 - **A server that acts on what the caller says** (identity headers, enrollment, credentials) must also authenticate the
   caller in the protocol, not just by NetworkPolicy: mTLS with the caller's SPIFFE ID pinned (copy
   services/github-credential-provider/main.go `serverTLS`: servicedns serving cert + podidentity trust bundle, files re-read per handshake,
@@ -110,9 +129,9 @@ workload:
 - **Verify:** `just netpol`, then `scripts/netpol-probe.py`. Add rows to its `PROBES` table for every new allow and the
   denies that matter (it is the policy written as tests); change the table with the policy, never to make a run pass.
   It needs a live cluster, so it is not in CI.
-- **Public routes:** the edge Gateway's `https` listener admits HTTPRoutes only from the namespaces in its selector
-  (k8s/platform/edge/gateway.yaml). Adding one makes its routes public: give it its own auth and add its backend to the
-  `edge-proxy` egress rule.
+- **Public routes:** the edge Gateway is in k8s/platform/edge/gateway.yaml. It admits namespaces labelled
+  `slipway.dev/public-routes: "true"`, which makes their routes public: give them their own auth, and add a new backend to
+  the `edge-proxy` egress rule.
 
 ## CI runners: self-hosted, `[self-hosted, quark8s-builder]`
 
@@ -136,14 +155,37 @@ Every workflow runs on the self-hosted runners from github.com/jessegoodier/gh-h
 - Run the pre-commit hooks: `SKIP=terraform_fmt,terraform_validate uvx pre-commit run --all-files` (ruff, gofmt, yaml,
   whitespace, secret scan, and Python tests). Plain `ruff check .` skips extensionless Python like
   `images/base/rootfs/usr/local/bin/workspace-pairing`; pre-commit finds it by shebang.
-- Run `go vet ./...` and `go test -race -count=1 ./...` in each `services/<go module>`. A new Go service goes in
-  the `go` job's matrix; a new kustomization under `k8s/platform/` is picked up automatically.
-- Run `terraform fmt -check -recursive infra/terraform`.
-- Consider running `just kind-up` (and `just kind-migrate` if workspace images or templates changed) to test end to end
-  locally before opening the PR.
+- Run `just services-test`: `go vet` and the race tests in every `services/<go module>`, with a PostgreSQL in Docker. Without
+  `TEST_DATABASE_URL` the database tests are skipped. A new Go service goes in the `go` job's matrix; a new kustomization
+  under `k8s/platform/` is picked up automatically.
+- Run `just charts-test` after changing a chart, and `terraform fmt -check -recursive infra/terraform`.
+- Consider running `just kind-test` (two teams end to end) before opening the PR, and `just onprem-test` after changing sign-in,
+  `platform.yaml` or the Substrate overlay.
+
+If the commit hook's terraform steps fail because mise has no version set, prefix the command with an installed
+one (1.11 or later; `mise ls terraform`): `MISE_TERRAFORM_VERSION=<version>`. Don't skip the hooks.
 
 Install the local hooks with `uvx pre-commit install`. Gitleaks scans staged changes at commit time.
 CI scans Git history. Run that scan locally with `uvx pre-commit run gitleaks-history --hook-stage manual --all-files`.
+
+## Local cluster (kind)
+
+- **`just kind-up` installs this checkout; `just kind-up-all` the published chart**, with its own service images: the newest
+  `publish.yml` build of the branch's unmerged commits, else the release. Unpublished edits are not in it. To run them with
+  the dashboards: `just kind-up-all "" "" local`.
+- **Port 8080:** `kind-up-all` stops whatever is listening and serves in the foreground. A systemd user service is stopped,
+  not killed (systemd would restart it), and started again at the end. `kind-open` takes no port; it fails if it is in use.
+- **A 503 on every page** is kind-open's own "waiting" answer: it can't reach `dev-sso`. A few seconds of it after each
+  kind-up is normal. If it stays, something may be running an old copy of kind-open: compare
+  `go version -m <binary>` and its `--namespace` (`slipway-<team>`) with `services/workspace-gateway/cmd/kind-open`.
+- **Who sent a page?** `kubectl --context kind-quark8s -n slipway-<team> logs deploy/dev-sso` lists every request. If a
+  browser's isn't there, it opened another address or port. T3 Code running on the same machine (its own port, or the
+  tailnet name without quark8s's port) shows its own `/pair` page; the gateway sends only T3 workspaces to `/pair`, always
+  with a `#token`.
+- **Everyone is one identity** (`QUARK8S_EMAIL`), so a workspace made while testing is the user's: they get no orchestrator
+  choice. Test as someone else (`just kind-as`, then switch back), or say what you left.
+- `kind-monitoring` downloads its chart from GitHub on every run. A timeout there is the network; run it again.
+- Match processes by pid or exact name, not `pkill -f`: the pattern also matches the shell that runs it.
 
 ## Clean up local branches after PRs merge
 
@@ -162,15 +204,20 @@ and verify the local tip matches the final PR head or that its changes are inclu
   `session-manager-plugin`). If the tunnel fails, fix it; don't open a public endpoint for operators. `api_public_cidrs` is only for a read-only scanner's fixed addresses.
 - **Cluster asleep?** `aws eks describe-cluster --name eks-quark8s-1` says ResourceNotFound. A fresh worktree has no
   `.terraform/`: run `just tf-init` first (state is in S3). Before `just wake yes`, review
-  `terraform plan -var hibernate=false`; `yes` auto-approves both applies. On a fresh cluster, PR steps like "delete the
-  old route" are already moot. In wake's output, `AccessPolicy already exists` is expected (it falls back to update).
+  `terraform plan -var hibernate=false`; `yes` auto-approves both applies.
+- **Service and chart changes:** `publish.yml` publishes them after the merge. Then `just team-deploy <team>` per team. To
+  test before merging, push the branch and run `gh workflow run publish.yml --ref <branch>`: its versions end in
+  `-sha-<commit>`, so they never take a release's. GitHub dispatches only workflows that are already on main, so a new one
+  needs its own PR first.
 - **Image changes:** anything under `images/` merged after the current `IMAGE_VERSION` isn't live until a new image is
-  built: `gh workflow run update-workspace-images -f force=true`, merge its PR once its image build passes, then
-  `just kind-up` and `just kind-migrate` (EKS: `just ws-deploy` and `just ws-migrate`). A PR that changes `images/` should
+  built: `gh workflow run update-workspace-images -f force=true`. It pins the new digests in the chart. Then `just kind-up` and
+  `just kind-migrate`, or `just team-deploy <team>` and `just team-migrate <team>`. A PR that changes `images/` should
   say so in its rollout steps.
+- **Image run failed?** Pushes to GHCR sometimes time out, and arm64 takes about an hour. Read the log, then
+  `gh run rerun <run> --failed` on the `update-workspace-images` run: it finishes the publishing and merges its own PR.
 - **Substrate changes:** the release is pinned in `k8s/substrate/release.json` (commit, image digests, gVisor sums),
-  written only by `scripts/substrate-bump.py`. A merged bump isn't live until `just substrate-mirror`, `terraform apply`
-  (`substrate_image_tag`), `just substrate`, then `just ws-deploy` / `just ws-migrate` for the worker image.
+  written only by `scripts/substrate-bump.py`. A merged bump isn't live until `just platform` on each cluster; on EKS run
+  `just substrate-mirror` and `terraform apply` (`substrate_image_tag`) first.
 - **Downloads by URL** (image build, CI tools) are checked against `images/base/scripts/sha256sums.txt`. After moving a
   version `ARG` by hand, run `scripts/image-checksums.py`; never edit the sums or fetch a checksum at build time.
 - **Verify:** nodes and the WorkerPool are Ready (`kubectl get workerpools -A`), and the gateway logs show no

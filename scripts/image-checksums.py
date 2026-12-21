@@ -10,7 +10,7 @@
 
 images/base/scripts/fetch-verified.sh refuses a download whose URL has no line here or whose bytes hash differently.
 This script derives the URL of every such download from the pinned versions (Containerfile ARGs for both architectures,
-and the actionlint version in .github/workflows/ci.yml), then:
+and the tool versions in .github/workflows/ci.yml), then:
 
   (default)  adds a line for each URL that has none, drops lines no pin uses any more. A new sum is the sha256 of the
              bytes downloaded here; when upstream publishes a checksum file it must agree, or nothing is written.
@@ -107,6 +107,12 @@ ASSETS = (
         "https://static.rust-lang.org/rustup/archive/{v}/{gnu}-unknown-linux-gnu/rustup-init",
         "https://static.rust-lang.org/rustup/archive/{v}/{gnu}-unknown-linux-gnu/rustup-init.sha256",
     ),
+    Asset(  # rolling "nightly" release: only the dated assets are immutable names; upstream publishes no checksum file
+        "BLE_VERSION",
+        GH + "/akinomyoga/ble.sh/releases/download/nightly/ble-nightly-{v}.tar.xz",
+        None,
+        ("any",),
+    ),
     Asset(
         "VSCODIUM_VERSION",
         GH + "/VSCodium/vscodium/releases/download/{v}/vscodium-reh-web-linux-{node}-{v}.tar.gz",
@@ -156,8 +162,14 @@ ASSETS = (
         GH + "/yannh/kubeconform/releases/download/v{v}/CHECKSUMS",
         ("amd64",),
     ),
+    Asset(
+        "HELM_VERSION",
+        "https://get.helm.sh/helm-v{v}-linux-{go}.tar.gz",
+        "https://get.helm.sh/helm-v{v}-linux-{go}.tar.gz.sha256sum",
+        ("amd64",),
+    ),
 )
-CI_ARGS = {"ACTIONLINT_VERSION", "GOLANGCI_LINT_VERSION", "KUBECONFORM_VERSION"}
+CI_ARGS = {"ACTIONLINT_VERSION", "GOLANGCI_LINT_VERSION", "HELM_VERSION", "KUBECONFORM_VERSION"}
 VERSION = re.compile(r"[0-9A-Za-z.+-]+")
 SUM_LINE = re.compile(r"([0-9a-f]{64})  (https://\S+)")
 

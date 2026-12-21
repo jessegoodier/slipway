@@ -58,7 +58,7 @@ variable "worker_disk_gib" {
 }
 
 variable "substrate_image_tag" {
-  description = "Substrate release whose images are mirrored into ECR (ATE_IMAGE_TAG)."
+  description = "Substrate release to install (ATE_IMAGE_TAG)."
   type        = string
   default     = "v1.0.1"
 }
@@ -108,7 +108,10 @@ variable "api_public_cidrs" {
   default     = []
 
   validation {
-    condition     = alltrue([for c in var.api_public_cidrs : can(cidrhost(c, 0)) && c != "0.0.0.0/0" && tonumber(split("/", c)[1]) >= 24])
-    error_message = "api_public_cidrs must be valid IPv4 CIDRs no wider than /24 (0.0.0.0/0 is refused)."
+    condition = alltrue([
+      for c in var.api_public_cidrs :
+      can(cidrhost(c, 0)) && !strcontains(c, ":") && endswith(c, "/32") && c != "0.0.0.0/32"
+    ])
+    error_message = "api_public_cidrs must be valid single-host IPv4 /32 CIDRs (e.g. 203.0.113.10/32)."
   }
 }

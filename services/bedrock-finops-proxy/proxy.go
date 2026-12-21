@@ -139,7 +139,7 @@ func (p *proxy) handleModel(w http.ResponseWriter, r *http.Request) {
 	log := slog.With("user", id.User, "actor", id.Atespace+"/"+id.Actor, "model", model, "op", op)
 
 	if op == "count-tokens" { // free; no quota or metering
-		resp, err := p.send(ctx, id.User, profile, op, r.Header, body)
+		resp, err := p.send(ctx, id.Atespace, profile, op, r.Header, body)
 		if err != nil {
 			log.Error("upstream", "err", err)
 			awsError(w, http.StatusBadGateway, "ServiceUnavailableException", "upstream unavailable")
@@ -196,7 +196,7 @@ func (p *proxy) handleModel(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	resp, err := p.send(ctx, id.User, profile, op, r.Header, body)
+	resp, err := p.send(ctx, id.Atespace, profile, op, r.Header, body)
 	if err != nil {
 		log.Error("upstream", "err", err)
 		awsError(w, http.StatusBadGateway, "ServiceUnavailableException", "upstream unavailable")
@@ -247,7 +247,7 @@ func (p *proxy) handleModel(w http.ResponseWriter, r *http.Request) {
 			"user": id.User, "actor": actorKey, "model": model, "op": op, "status": resp.StatusCode,
 			"request": rawJSON(body), "response": respLog,
 		})
-		key := fmt.Sprintf("prompts/date=%s/user=%s/%s-%s.json", day, id.User, start.UTC().Format("150405"), reqID)
+		key := fmt.Sprintf("prompts/date=%s/user=%s/%s-%s.json", day, id.Atespace, start.UTC().Format("150405"), reqID)
 		if err := p.store.PromptLog(recCtx, key, doc); err != nil {
 			log.Error("prompt log", "err", err)
 		}

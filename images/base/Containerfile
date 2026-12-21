@@ -14,13 +14,13 @@
 # ubuntu:24.04, pinned by digest (resolve with: crane digest ubuntu:24.04).
 ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
 # Published tag of both images (semver). scripts/image-bump-versions.py raises the patch on every run; minor/major by
-# hand. ECR is immutable: a rebuilt image needs a new value, or image-push.py pins the old digest. Each stage takes it
+# hand. A published tag is never overwritten, so a rebuilt image needs a new value. Each stage takes it
 # in only before its last layer, so a bump rebuilds just that layer (and the SRE stage).
-ARG IMAGE_VERSION=0.4.16
+ARG IMAGE_VERSION=0.4.20
 # Quark, built from source by scripts/build-quark.sh in the quark-build stage below. QUARK_REF is a branch or tag.
 # The checkout below resolves it at build time, so a moved branch rebuilds this stage. The revision lands in
-# /opt/quark/COMMIT; it is not pinned in this file. A published image still needs a new IMAGE_VERSION (ECR tags
-# are immutable).
+# /opt/quark/COMMIT; it is not pinned in this file. A published image still needs a new IMAGE_VERSION
+# (published tags are never overwritten).
 ARG QUARK_REPO=https://github.com/quark-systems/quark.git
 ARG QUARK_REF=main
 
@@ -32,7 +32,7 @@ ARG QUARK_REPO
 ARG QUARK_REF
 
 # Same Node line as base. Rust: the toolchain is the stable one rustup picks, Quark's rust-version is the floor.
-ARG NODE_VERSION=26.15.0
+ARG NODE_VERSION=26.15.1
 ARG RUST_VERSION=1.100.1
 ARG RUSTUP_VERSION=1.29.4
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
@@ -67,26 +67,30 @@ ARG TARGETARCH
 
 # ---- Pinned versions (single place to bump; see images/README.md) ----------
 # Node.js: the newest release at least 2 days old (scripts/image-bump-tools.py). Required by Claude Code tooling and chrome-devtools-mcp.
-ARG NODE_VERSION=26.15.0
-ARG UV_VERSION=0.13.15
-ARG RUFF_VERSION=0.17.7
+ARG NODE_VERSION=26.15.1
+ARG UV_VERSION=0.14.0
+ARG RUFF_VERSION=0.17.8
 ARG PRE_COMMIT_VERSION=4.7.0
 ARG JUST_VERSION=1.59.0
 ARG YQ_VERSION=4.55.1
-ARG GH_VERSION=2.107.0
-ARG MISE_VERSION=2026.12.9
+ARG GH_VERSION=2.108.0
+ARG MISE_VERSION=2026.12.11
+# ble.sh (bash syntax highlighting and autosuggestions). Past 2023's 0.4.0-devel3 it publishes only rolling "nightly"
+# releases, so the pin is a dated build: <date>+<commit>, the suffix of ble-nightly-<date>+<commit>.tar.xz. Moved by
+# hand (scripts/image-bump-tools.py does not know it); then run scripts/image-checksums.py.
+ARG BLE_VERSION=20261031+1529427
 # Rust toolchain (rustup). The other toolchains (Go, kubectl, helm, terraform, ...) are pinned in mise.toml.
 ARG RUST_VERSION=1.100.1
 # rustup-init, from its versioned archive URL so the committed sha256 names one build (the dist/ URL moves).
 ARG RUSTUP_VERSION=1.29.4
 # Chrome for Testing (full Chrome, new headless). Linux x64 and arm64.
-ARG CHROME_VERSION=159.0.8154.107
-ARG CHROME_DEVTOOLS_MCP_VERSION=1.16.0
+ARG CHROME_VERSION=159.0.8154.112
+ARG CHROME_DEVTOOLS_MCP_VERSION=1.17.0
 # Egress trust bundle file. Substrate has no fixed path: the ActorTemplate mounts
 # a systemInfo volume (trustBundle names egress-mitm.ate.dev + system-roots.ate.dev,
 # so the one file holds the MITM CA AND public roots) wherever it likes. This is
 # upstream's documented path (docs/guides/egress-trust-bundle.md @ v1.0.0); the
-# templates in k8s/workspaces/ mount it here.
+# template in charts/slipway/files/workspaces/ mounts it here.
 ARG TRUST_BUNDLE_PATH=/run/ate/egress-trust-bundle/trust-bundle.pem
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -105,7 +109,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl wget gnupg git git-lfs jq ripgrep fd-find fzf tree \
       make build-essential pkg-config openssl libssl-dev sqlite3 openssh-server \
-      zip unzip xz-utils zstd procps lsof strace tmux vim nano zsh zsh-autosuggestions zsh-syntax-highlighting \
+      zip unzip xz-utils zstd procps lsof strace tmux vim nano \
       less file \
       python3 python3-venv python3-pip \
       libnss3-tools libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
@@ -115,7 +119,7 @@ RUN apt-get update \
  && ln -s "$(command -v fdfind)" /usr/local/bin/fd \
  && rm -rf /var/lib/apt/lists/*
 
-# ---- Verified downloads: Node, uv, ruff, just, yq, gh, mise ----------------
+# ---- Verified downloads: Node, uv, ruff, just, yq, gh, mise, ble.sh --------
 # Each sha256 is committed in scripts/sha256sums.txt (scripts/image-checksums.py records it at bump time, cross-checked
 # against the upstream checksum file), not fetched from the same server as the file at build time.
 RUN --mount=type=bind,source=scripts,target=/scripts \
@@ -142,6 +146,9 @@ RUN --mount=type=bind,source=scripts,target=/scripts \
     # mise
     $f "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${node}.tar.gz" mise.tgz; \
     tar -xzf mise.tgz -C /usr/local --strip-components=1 mise/bin/mise; \
+    # ble.sh -> /usr/share/blesh (prebuilt, nothing to compile; sourced by /etc/bash/workspace.bash)
+    $f "https://github.com/akinomyoga/ble.sh/releases/download/nightly/ble-nightly-${BLE_VERSION}.tar.xz" ble.tar.xz; \
+    mkdir -p /usr/share/blesh && tar -xJf ble.tar.xz -C /usr/share/blesh --strip-components=1; \
     cd /; rm -rf "$d"
 
 # ---- Vendored npm dependencies with a fix upstream has not shipped yet --------
@@ -189,13 +196,13 @@ RUN ln -s /opt/quark/bin/quarkd /usr/local/bin/quarkd
 # durableDir mount hides whatever is here.
 # No `tty` group: unprivileged sshd (UID 1000) would chown each PTY to gid 5, which
 # fails with EPERM and kills interactive sessions; without it sshd keeps dev:dev 0600.
-# zsh is every user's login shell (passwd, like chsh): sshd and Quark terminals start it (Quark reads $SHELL, unset here,
+# bash is every user's login shell (passwd, like chsh): sshd and Quark terminals start it (Quark reads $SHELL, unset here,
 # then passwd). /etc/default/useradd makes it the default for users added later.
 RUN userdel -r ubuntu \
  && groupdel tty \
- && sed -i 's|^#\? *SHELL=.*|SHELL=/usr/bin/zsh|' /etc/default/useradd \
- && usermod -s /usr/bin/zsh root \
- && useradd -u 1000 -U -M -d /home/dev -s /usr/bin/zsh dev \
+ && sed -i 's|^#\? *SHELL=.*|SHELL=/bin/bash|' /etc/default/useradd \
+ && usermod -s /bin/bash root \
+ && useradd -u 1000 -U -M -d /home/dev -s /bin/bash dev \
  && install -d -o dev -g dev -m 0755 /home/dev \
  && install -d -m 0755 /opt/mise
 
@@ -213,11 +220,10 @@ FROM workspace-tools AS base
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 COPY rootfs/ /
 RUN git lfs install --system --skip-repo \
- && echo '. /etc/profile.d/10-workspace.sh' | tee -a /etc/bash.bashrc /etc/zsh/zshrc >/dev/null \
- && echo '. /etc/zsh/workspace.zsh' >>/etc/zsh/zshrc \
+ && printf '%s\n' '. /etc/profile.d/10-workspace.sh' '. /etc/bash/workspace.bash' >>/etc/bash.bashrc \
  && ln -s /home/dev/.local/state/workspace/machine-info /etc/machine-info \
  && chmod 0644 /etc/gitconfig /etc/ssh/sshd_config.workspace \
-      /etc/zsh/workspace.zsh /etc/starship.toml \
+      /etc/bash/workspace.bash /etc/blerc /etc/starship.toml \
       /etc/codex/config.toml \
       /etc/kiro/default-settings.json /etc/t3code/policy.json \
       /usr/share/workspace/seed/claude-mcp.json \
@@ -329,10 +335,10 @@ ENV RUSTUP_HOME=/opt/rustup \
 # carries their traffic. Workspaces with the Bedrock SSO grant get bedrock-env.yaml, which points Claude Code at Bedrock instead.
 # Claude Code via the official npm package (the supported npm install path; the
 # package pulls a native binary through an optional platform dependency).
-ARG CLAUDE_CODE_VERSION=2.1.351
+ARG CLAUDE_CODE_VERSION=2.1.353
 # OpenAI Codex CLI (`codex`): npm package; the native binary comes from a per-platform optional dependency, no
 # install script.
-ARG CODEX_VERSION=0.178.0
+ARG CODEX_VERSION=0.179.0
 RUN without-trust-env npm install -g --no-fund --no-audit --registry=https://registry.npmjs.org/ \
       "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
       "@openai/codex@${CODEX_VERSION}" \
@@ -351,10 +357,10 @@ RUN without-trust-env npm install -g --no-fund --no-audit --registry=https://reg
 # scripts/image-bump-versions.py bumps all three together. Users sign in themselves (`kiro-cli login`) or save a Kiro
 # API key on /quark8s/settings; either way it is billed to their Kiro subscription, not Bedrock. The binary goes in
 # /usr/local/libexec/kiro-cli: /usr/local/bin/kiro-cli (rootfs) is a wrapper that sets
-# KIRO_API_KEY=ksk_placeholder when egress puts the saved key in (k8s/workspaces/egress-rules-kiro-api-key.yaml).
-ARG KIRO_VERSION=3.11.1
-ARG KIRO_SHA256=9600ed7d296461452a401481e54ad725d76db3286ff8100de61c3f3cf781e3d6
-ARG KIRO_SHA256_ARM64=a0d3dbb52995f6ce9fb472f615b8dddcce68f532acab7e54b9112f06b5b52f2d
+# KIRO_API_KEY=ksk_placeholder when egress puts the saved key in (charts/slipway/files/workspaces/egress-rules-kiro-api-key.yaml).
+ARG KIRO_VERSION=3.13.0
+ARG KIRO_SHA256=19440f0d36c9812a8707687c57f35bce4568d2d4cec5ef7d2e078c89f8b77cd4
+ARG KIRO_SHA256_ARM64=6181f9acc24d1f4ed02cfedd03bdbb54281b735da5e83e2afcdb2efa39d84b87
 RUN --mount=type=bind,source=scripts,target=/scripts \
     gnu=$(/scripts/arch.sh gnu) && d=$(mktemp -d) \
  && if [ "$gnu" = aarch64 ]; then sha=${KIRO_SHA256_ARM64}; else sha=${KIRO_SHA256}; fi \
@@ -398,10 +404,10 @@ RUN --mount=type=bind,source=scripts,target=/scripts \
 ARG VSCODIUM_VERSION=1.143.17232
 ARG GOOD_BRANCH_MANAGER_VERSION=0.3.13
 # Packages bundled in VSCodium's node_modules, patched to releases with their CVE fixes (see the npm tar note above).
-ARG VSCODIUM_TAR_VERSION=8.1.8
+ARG VSCODIUM_TAR_VERSION=8.1.9
 ARG VSCODIUM_SHELL_QUOTE_VERSION=1.12.0
 ARG VSCODIUM_UNDICI_VERSION=8.14.1
-ARG VSCODIUM_WS_VERSION=8.23.2
+ARG VSCODIUM_WS_VERSION=8.23.3
 RUN --mount=type=bind,source=scripts,target=/scripts \
     arch=$(/scripts/arch.sh node) && d=$(mktemp -d) \
  && without-trust-env /scripts/fetch-verified.sh \

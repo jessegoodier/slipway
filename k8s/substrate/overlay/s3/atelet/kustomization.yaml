@@ -1,0 +1,54 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../atelet.yaml
+
+# Without the kubelet credential provider's host mounts, whose paths differ between distributions, and its two flags. The
+# other flags are upstream's: compare them with atelet.yaml when the pinned release changes.
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: atelet
+        namespace: ate-system
+      spec:
+        template:
+          spec:
+            containers:
+            - name: atelet
+              args:
+              - --grpc-server-cred-bundle=/run/podidentity.podcert.ate.dev/credential-bundle.pem
+              - --client-ca-certs=/run/podidentity.podcert.ate.dev/trust-bundle.pem
+              - --ateapi-ca-file=/run/servicedns.podcert.ate.dev/trust-bundle.pem
+              - --drain-delay=0s
+              - --drain-timeout=5m
+              - --objectstore-plugin-socket=/run/objectstore-plugin/node.sock
+              volumeMounts:
+              - mountPath: /run/image-credential-provider/bin
+                $patch: delete
+              - mountPath: /run/image-credential-provider/config.yaml
+                $patch: delete
+            volumes:
+            - name: image-credential-provider-bin
+              $patch: delete
+            - name: image-credential-provider-config
+              $patch: delete
+            initContainers:
+            - name: objectstore-plugin
+              env:
+              - name: ATE_STORAGE_BACKEND
+                value: s3
+              - name: AWS_ENDPOINT_URL
+                value: STORAGE_ENDPOINT
+              - name: AWS_REGION
+                value: STORAGE_REGION
+              - name: AWS_S3_USE_PATH_STYLE
+                value: STORAGE_PATH_STYLE
+              - name: AWS_ACCESS_KEY_ID
+                valueFrom:
+                  secretKeyRef: {name: STORAGE_SECRET, key: access-key-id}
+              - name: AWS_SECRET_ACCESS_KEY
+                valueFrom:
+                  secretKeyRef: {name: STORAGE_SECRET, key: secret-access-key}

@@ -1,5 +1,5 @@
 # This role grants the external image build workflow temporary ECR access through GitHub Actions OIDC.
-# This repository's workflows publish to GHCR.
+# This repository's workflows publish to GHCR, so it only exists with enable_ecr.
 # The token.actions.githubusercontent.com provider already exists in the account (not created by this repo; other
 # repos may use it), so it is looked up, not managed.
 
@@ -29,12 +29,13 @@ variable "github_repo_id" {
 
 locals {
   # All four identify one repo. A partial set would trust a subject that does not name a real repository.
-  github_image_push = var.github_owner != "" && var.github_owner_id != "" && var.github_repo_name != "" && var.github_repo_id != ""
+  github_repo_named = var.github_owner != "" && var.github_owner_id != "" && var.github_repo_name != "" && var.github_repo_id != ""
+  github_image_push = local.github_repo_named && var.enable_ecr
 }
 
 check "github_image_push_complete" {
   assert {
-    condition     = local.github_image_push || (var.github_owner == "" && var.github_owner_id == "" && var.github_repo_name == "" && var.github_repo_id == "")
+    condition     = local.github_repo_named || (var.github_owner == "" && var.github_owner_id == "" && var.github_repo_name == "" && var.github_repo_id == "")
     error_message = "Set github_owner, github_owner_id, github_repo_name, and github_repo_id together, or leave all four empty to skip the ECR push role."
   }
 }

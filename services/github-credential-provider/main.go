@@ -1,7 +1,7 @@
 // github-credential-provider: Substrate CredentialProvider (FetchSecret over mTLS) that hands atenet-egress the
 // calling actor's user's GitHub App user token, so git and gh in a workspace act as that user while the token never
-// enters the sandbox. Tokens come from the users table (written by workspace-gateway's /github/callback), are
-// KMS-encrypted at rest and refreshed here with GitHub's single-use refresh tokens.
+// enters the sandbox. Tokens come from the install's database (written by workspace-gateway's /github/callback), are
+// encrypted at rest and refreshed here with GitHub's single-use refresh tokens.
 package main
 
 import (
@@ -20,13 +20,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
 	"github-credential-provider/credprovider"
+
+	"shared/db"
+	"shared/sealed"
+	"shared/team"
 )
 
 func env(k, def string) string {
@@ -36,16 +37,7 @@ func env(k, def string) string {
 	return def
 }
 
-func mustEnv(k string) string {
-	v := os.Getenv(k)
-	if v == "" {
-		slog.Error("missing required env", "name", k)
-		os.Exit(2)
-	}
-	return v
-}
-
-// serverTLS presents the pod's servicedns certificate (SAN github-credential-provider.agent-system.svc, which
+// serverTLS presents the pod's servicedns certificate (SAN github-credential-provider.<namespace>.svc, which
 // atenet-egress checks) and requires a podidentity client certificate carrying the egress gateway's SPIFFE ID.
 // Files are re-read per handshake: kubelet rotates them in place.
 func serverTLS(certFile, clientCAFile, callerID string) (*tls.Config, error) {
@@ -101,11 +93,22 @@ func requireURISAN(want string) func(tls.ConnectionState) error {
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	ctx := context.Background()
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(env("AWS_REGION", "us-east-1")))
+	id, err := team.Parse(os.Getenv("TEAM"))
 	if err != nil {
-		slog.Error("aws config", "err", err)
+		slog.Error("bad TEAM", "err", err)
+		os.Exit(2)
+	}
+	box, err := sealed.Load(env("ENCRYPTION_KEYS", "/var/run/encryption/keys"))
+	if err != nil {
+		slog.Error("encryption keys", "err", err)
+		os.Exit(2)
+	}
+	pool, err := db.Open(ctx)
+	if err != nil {
+		slog.Error("database", "err", err)
 		os.Exit(1)
 	}
+	defer pool.Close()
 	tlsCfg, err := serverTLS(env("SERVER_CERT", "/run/servicedns/credential-bundle.pem"),
 		env("CLIENT_CA", "/run/podidentity/trust-bundle.pem"),
 		env("CALLER_SPIFFE_ID", "spiffe://cluster.local/ns/ate-system/sa/atenet-egress"))
@@ -115,15 +118,14 @@ func main() {
 	}
 	owner := make([]byte, 8)
 	_, _ = rand.Read(owner)
-	st := &awsStore{ddb: dynamodb.NewFromConfig(cfg), table: mustEnv("USERS_TABLE"), plain: map[string]cachedPair{}, keys: map[string]cachedPair{},
-		seal: &sealer{kms: kms.NewFromConfig(cfg), keyID: mustEnv("KMS_KEY_ID")}}
+	st := &pgStore{db: pool, box: box}
 	appSrc := newDynamicAppSecret(st, os.Getenv("GITHUB_APP_SECRET_DIR"))
 	gh := &githubOAuth{tokenURL: env("GITHUB_TOKEN_URL", "https://github.com/login/oauth/access_token"),
 		secret: appSrc.Current, client: &http.Client{Timeout: 20 * time.Second}}
 
 	tok := newTokens(st, gh, hex.EncodeToString(owner))
 	srv := grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsCfg)))
-	credprovider.RegisterCredentialProviderServer(srv, &server{tokens: tok, keys: st})
+	credprovider.RegisterCredentialProviderServer(srv, &server{team: id, tokens: tok, keys: st})
 	lis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", env("LISTEN_ADDR", ":50051"))
 	if err != nil {
 		slog.Error("listen", "err", err)
@@ -144,7 +146,7 @@ func main() {
 		t.Stop()
 		tok.Wait() // bounded by leaseFor; terminationGracePeriodSeconds covers it
 	}()
-	slog.Info("listening", "addr", lis.Addr().String(), "provider", providerName)
+	slog.Info("listening", "addr", lis.Addr().String(), "provider", id.CredentialHost())
 	if err := srv.Serve(lis); err != nil {
 		slog.Error("serve", "err", err)
 		os.Exit(1)

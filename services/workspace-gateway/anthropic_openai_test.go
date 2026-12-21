@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,11 +15,8 @@ const (
 )
 
 func TestAnthropicEgressPolicyRules(t *testing.T) {
-	p := &ateProvisioner{egressFile: filepath.Join("..", "..", "k8s", "workspaces", "egress-policy.yaml")}
-	if !p.hasAnthropicRules() {
-		t.Fatal("expected egress-rules-anthropic.yaml beside egress-policy.yaml")
-	}
-	ref := actorRef{"u-jane", "workspace"}
+	p := &ateProvisioner{egressFile: testTemplates + "/egress-policy.yaml"}
+	ref := actorRef{"acme-u-jane", "workspace"}
 	without, err := p.egressPolicy(ref, "base", egressOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -38,17 +34,14 @@ func TestAnthropicEgressPolicyRules(t *testing.T) {
 	}
 	hdrs := r.GetEffects().GetReplaceHeaders()
 	if len(hdrs) != 1 || hdrs[0].Header != "x-api-key" || hdrs[0].Prefix != "" ||
-		hdrs[0].CredentialUri != "ate-secret://github.quark8s.internal/anthropic/api-key" {
+		hdrs[0].CredentialUri != "ate-secret://acme.quark8s.internal/anthropic/api-key" {
 		t.Fatalf("unexpected anthropic replaceHeaders: %+v", hdrs)
 	}
 }
 
 func TestOpenAIEgressPolicyRules(t *testing.T) {
-	p := &ateProvisioner{egressFile: filepath.Join("..", "..", "k8s", "workspaces", "egress-policy.yaml")}
-	if !p.hasOpenAIRules() {
-		t.Fatal("expected egress-rules-openai.yaml beside egress-policy.yaml")
-	}
-	ref := actorRef{"u-jane", "workspace"}
+	p := &ateProvisioner{egressFile: testTemplates + "/egress-policy.yaml"}
+	ref := actorRef{"acme-u-jane", "workspace"}
 	without, err := p.egressPolicy(ref, "base", egressOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +59,7 @@ func TestOpenAIEgressPolicyRules(t *testing.T) {
 	}
 	hdrs := r.GetEffects().GetReplaceHeaders()
 	if len(hdrs) != 1 || hdrs[0].Header != "Authorization" || hdrs[0].Prefix != "Bearer " ||
-		hdrs[0].CredentialUri != "ate-secret://github.quark8s.internal/openai/api-key" {
+		hdrs[0].CredentialUri != "ate-secret://acme.quark8s.internal/openai/api-key" {
 		t.Fatalf("unexpected openai replaceHeaders: %+v", hdrs)
 	}
 }

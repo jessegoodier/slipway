@@ -4,7 +4,7 @@
 [credential]
 	helper =
 # Placeholder auth for github.com: Substrate's egress gateway MITMs github.com and replaces this header with
-# "Basic base64(x-access-token:<user token>)" from github-credential-provider (k8s/workspaces/egress-policy.yaml).
+# "Basic base64(x-access-token:<user token>)" from github-credential-provider (charts/slipway/files/workspaces/egress-policy.yaml).
 # No real credential ever exists in the workspace. "placeholder:placeholder":
 [http "https://github.com/"]
 	extraHeader = Authorization: Basic cGxhY2Vob2xkZXI6cGxhY2Vob2xkZXI=

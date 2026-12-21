@@ -1,0 +1,165 @@
+# One release per team, in namespace slipway-<team>, which `just platform` creates. See docs/install.md.
+
+# Team ID: 1 to 12 lowercase letters or digits, listed in platform.yaml. Never change it, and never reuse one: it names the
+# team's workspaces in Substrate.
+team: ""
+# The team's address, without https://.
+hostname: ""
+# Other addresses people open it at, as full URLs. GitHub's callback must be registered for each.
+extraPublicUrls: []
+
+# Images come from image.registry/<name>:<chart appVersion>, unless images.<name> overrides them.
+image:
+  registry: ghcr.io/jessegoodier/slipway
+  pullPolicy: IfNotPresent
+  pullSecrets: [] # names of Secrets in the namespace; not used for workspace images, which Substrate pulls
+# For each: repository (whole name, without a tag), tag, digest (wins over tag).
+images:
+  workspace-gateway: {}
+  github-credential-provider: {}
+  # Copies of the upstream images with the same digests.
+  oauth2-proxy:
+    tag: v7.15.3
+    digest: sha256:10a1165743a192e1940b4708fb9647027185ce11a681a1c5519b442ff7f1f561
+  postgres:
+    tag: 18.7-bookworm
+    digest: sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+
+# Single sign-on. Secret existingSecret has client-id, client-secret and cookie-secret. Redirect URL at the issuer:
+# https://<hostname>/oauth2/callback.
+oidc:
+  issuerUrl: ""
+  existingSecret: slipway-oidc
+  groupsClaim: groups
+  scope: openid email profile groups
+  # Who may sign in: members of one of these groups, with an address in one of these domains ("*": any).
+  allowedGroups: []
+  emailDomains: ["*"]
+  # ConfigMap with ca.crt, when a private CA signed the issuer's certificate.
+  caConfigMap: ""
+  # The gateway checks the ID token behind each request, so a forged header alone doesn't get in. Turn off only for
+  # local testing without an issuer.
+  enforceIdToken: true
+oauth2Proxy:
+  enabled: true # false: something else in the namespace, labelled app=oauth2-proxy, signs people in (kind's dev-sso)
+  replicas: 2
+
+# Groups whose members are admins, and those who may use extra workspaces without being one.
+adminGroups: []
+multiWorkspaceGroups: []
+# Persona a new workspace gets: the first rule with one of the user's groups, else workspaces.defaultPersona.
+personaGroups: [] # - {group: acme_engineering, persona: engineering}
+
+gateway:
+  replicas: 2
+  idleTimeout: 30m # suspend a workspace this long after its last activity; "0" never does
+  idleTimeoutMax: 4h # the most a user can choose
+  ssoStaleAfter: 24h # suspend a workspace whose user has not signed in for this long
+  # /quark8s/admin/resources. Empty: the page is off. Its pods must be in network.prometheus.
+  prometheusUrl: ""
+  nodeUsdPerHour: {} # instance type: price, for the cost column
+  # Name and organization filled in when an admin creates the GitHub App.
+  githubAppName: quark8s
+  githubAppOrg: ""
+credentialProvider:
+  replicas: 2
+
+# Optional GitHub App: slug, client-id and client-secret. Without it an admin creates one at /quark8s/admin/github.
+githubApp:
+  existingSecret: slipway-github-app
+
+workspaces:
+  cap: 25 # all of the team's workspaces, running or not
+  defaultPersona: base
+  personas: # persona: which image it runs
+    base: base
+    engineering: base
+    sre: sre # for extra workspaces only
+  # MAJOR.MINOR.PATCH of the images below, which the dashboard shows. Empty: your own images, without a version.
+  version: 0.4.20
+  images: # public, or pullable by the nodes
+    base:
+      repository: ghcr.io/jessegoodier/slipway/workspace-base
+      digest: sha256:5d6a3c72624bfc828293cdb963d7f747a756c22945d4efe32733deab2185f685
+    sre:
+      repository: ghcr.io/jessegoodier/slipway/workspace-sre
+      digest: sha256:e4500f5544e300c759d18ed4cf44481f832d24120098af349b6fa77ab9312e69
+  cpuMillicores: 4000
+  memoryBytes: 6442450944 # 6 GiB
+
+# Secret with `keys`: lines of <id>:<base64 of 32 random bytes>. The first encrypts, all decrypt. Back it up apart from the
+# database: without it every saved token and API key is lost.
+encryption:
+  existingSecret: slipway-encryption
+
+# Secret existingSecret has gateway-password, credentials-password and ssh-password (with slipway-bedrock also
+# bedrock-password), and for the bundled database superuser-password.
+postgres:
+  existingSecret: slipway-postgres
+  bundled: true
+  storage: 10Gi
+  storageClass: "" # "": the cluster's default
+  backup: # a daily pg_dump onto a volume of its own. Copying that off the cluster is up to you.
+    enabled: true
+    schedule: "17 3 * * *"
+    keep: 14
+    storage: 10Gi
+    storageClass: ""
+  # bundled: false. The gateway's login must own the database. The connection is TLS with the certificate verified.
+  external:
+    host: ""
+    port: 5432
+    cidrs: [] # its addresses, for the NetworkPolicy
+    caConfigMap: "" # ConfigMap with ca.crt; empty: a public CA
+  database: slipway
+  users: # login names; on a shared server give each team its own
+    gateway: gateway
+    credentials: credentials
+    ssh: ssh
+    bedrock: bedrock
+
+# How browsers reach oauth2-proxy. TLS ends at the Gateway or Ingress controller.
+route:
+  type: gateway # gateway, ingress or none
+  gateway:
+    name: edge
+    namespace: envoy-gateway-system
+    sectionName: https
+  ingress:
+    className: ""
+    annotations: {}
+    tlsSecret: ""
+
+# Everything in the namespace is default deny (templates/networkpolicies.yaml).
+network:
+  # The Gateway's or Ingress controller's pods: NetworkPolicy peers that may reach oauth2-proxy.
+  routeFrom:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: envoy-gateway-system }
+      podSelector:
+        matchLabels: { gateway.envoyproxy.io/owning-gateway-name: edge }
+  prometheus:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: monitoring }
+      podSelector:
+        matchLabels: { app.kubernetes.io/name: prometheus }
+  # Egress rules for an issuer on a private address, for oauth2-proxy and the gateway. Public HTTPS is always allowed.
+  extraEgress: [] # - {to: [{ipBlock: {cidr: 10.1.2.3/32}}], ports: [{port: 443, protocol: TCP}]}
+
+# SSH to workspaces, for admins. Secret hostKeySecret has host-key.
+ssh:
+  enabled: false
+  mode: vpn # public, vpn or tailscale: what the settings page tells people
+  host: "" # name or address they connect to
+  port: 22
+  replicas: 2
+  hostKeySecret: ssh-gateway-host-key
+  service: { type: ClusterIP, loadBalancerClass: "", loadBalancerSourceRanges: [], annotations: {} }
+  from: [] # NetworkPolicy peers that may connect, such as {ipBlock: {cidr: 10.8.0.0/16}}
+
+# The slipway-bedrock add-on (its own chart) must be installed too.
+bedrock:
+  enabled: false
+  groups: [] # whose new workspaces may use Bedrock
+  region: us-east-1
+  defaultDailyLimitUsd: 10

@@ -1,0 +1,26 @@
+# Kiro API key rules: added to egress-policy.yaml (same protojson form; only `rules` is used) for a user who saved a
+# Kiro API key on /quark8s/settings (services/workspace-gateway/kiro.go), and only for them. The gateway adds them to
+# every workspace of that user when it creates one and when the key is saved, and removes them when it is removed.
+#
+# Why only then: the egress gateway overwrites the Authorization header on every request to these hosts, whatever its
+# value. A fixed rule would replace the token of a user who signed in with `kiro-cli login`, and answer 403 to a
+# user with no saved key. Without these rules Kiro traffic stays on the "*" tls_passthrough rule.
+#
+# With the rules, the workspace's kiro-cli wrapper (images/base/rootfs/usr/local/bin/kiro-cli) sends
+# `Authorization: Bearer ksk_placeholder` (KIRO_API_KEY=ksk_placeholder, `TokenType: API_KEY`) and egress replaces it with
+# "Bearer " + the user's key from github-credential-provider. The key never enters the workspace.
+#
+# Hosts (kiro-cli 3.10.1, observed 2026-12-10 through a logging proxy with a real key): management.us-east-1 (profile,
+# models, usage) and runtime.us-east-1 (chat: GenerateAssistantResponse). kiro-cli also looks for the profile in
+# eu-central-1, which is listed so eu-central-1 profiles work. Left out on purpose, so they get the placeholder and
+# never the key: the GovCloud regions kiro-cli also probes (management.us-gov-*.kiro.dev), and app.kiro.dev, the web
+# portal's API (where keys are managed), which kiro-cli only called when the key was invalid and doesn't need.
+rules:
+- https:
+    hostnames: [management.us-east-1.kiro.dev, runtime.us-east-1.kiro.dev, management.eu-central-1.kiro.dev,
+      runtime.eu-central-1.kiro.dev]
+    effects:
+      replaceHeaders:
+      - header: Authorization
+        prefix: "Bearer "
+        credentialUri: ate-secret://CREDENTIAL_HOST/kiro/api-key

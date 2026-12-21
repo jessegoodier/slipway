@@ -14,6 +14,6 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: 172.20.0.1/32 # kube API ClusterIP
+            cidr: KUBE_API
       ports:
         - { port: 443, protocol: TCP }

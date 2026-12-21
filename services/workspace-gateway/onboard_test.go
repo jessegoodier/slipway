@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"shared/team"
 	"slices"
 	"sort"
 	"strings"
@@ -18,9 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -50,7 +48,7 @@ func newMemRegistry(ready map[string]string) *memRegistry {
 func (m *memRegistry) add(email, user string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.ws[email] = &workspace{User: user, Email: email, Ref: actorRef{"u-" + user, actorName}, Status: statusReady}
+	m.ws[email] = &workspace{User: user, Email: email, Ref: actorRef{"acme-u-" + user, actorName}, Status: statusReady}
 }
 
 func (m *memRegistry) Lookup(_ context.Context, email string) (*workspace, error) {
@@ -73,13 +71,7 @@ func (m *memRegistry) ClaimExtra(_ context.Context, owner *workspace, name, pers
 	if _, taken := m.names[name]; taken {
 		return nil, errNameTaken
 	}
-	n := len(m.ws)
-	for _, e := range m.extras {
-		if e.Status != statusDeleted {
-			n++
-		}
-	}
-	if n >= m.limit {
+	if len(m.ws)+len(m.extras) >= m.limit {
 		return nil, errFull
 	}
 	ws := &workspace{User: owner.User, Email: owner.Email, Name: name, Ref: actorRef{owner.Ref.atespace, name},
@@ -98,7 +90,7 @@ func (m *memRegistry) ClaimExtra(_ context.Context, owner *workspace, name, pers
 func (m *memRegistry) Extra(_ context.Context, owner *workspace, name string) (*workspace, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if ws, ok := m.extras[owner.User+"#"+name]; ok && ws.Status != statusDeleted {
+	if ws, ok := m.extras[owner.User+"#"+name]; ok {
 		c := *ws
 		return &c, nil
 	}
@@ -109,7 +101,7 @@ func (m *memRegistry) SetExtraStatus(_ context.Context, user, name, status, deta
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ws, ok := m.extras[user+"#"+name]
-	if !ok || ws.Status == statusDeleted {
+	if !ok {
 		return errors.New("no such extra workspace")
 	}
 	ws.Status, ws.Detail = status, detail
@@ -119,11 +111,10 @@ func (m *memRegistry) SetExtraStatus(_ context.Context, user, name, status, deta
 func (m *memRegistry) DeleteExtra(_ context.Context, user, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	ws, ok := m.extras[user+"#"+name]
-	if !ok || ws.Status == statusDeleted {
+	if _, ok := m.extras[user+"#"+name]; !ok {
 		return errors.New("no such extra workspace")
 	}
-	ws.Status = statusDeleted
+	delete(m.extras, user+"#"+name)
 	delete(m.names, name)
 	for _, o := range m.ws {
 		if o.User == user {
@@ -156,7 +147,7 @@ func (m *memRegistry) Claim(_ context.Context, email, persona string, cfg worksp
 		return nil, false, errFull
 	}
 	id := userIDs(email)[0]
-	ws := &workspace{User: id, Ref: actorRef{"u-" + id, actorName}, Status: statusCreating, Persona: persona, workspaceConfig: cfg, Updated: time.Now()}
+	ws := &workspace{User: id, Ref: actorRef{"acme-u-" + id, actorName}, Status: statusCreating, Persona: persona, workspaceConfig: cfg, Updated: time.Now()}
 	m.ws[email] = ws
 	c := *ws
 	return &c, true, nil
@@ -352,7 +343,7 @@ func (f *fakeProv) Assignment(context.Context, actorRef) (string, string) {
 func TestUserIDs(t *testing.T) {
 	cases := map[string]string{
 		"Jane.Doe@example.org": "jane-doe", "a--b__c@example.org": "a-b-c", ".x.@example.org": "x", "@example.org": "user",
-		strings.Repeat("a", 70) + "@example.org": strings.Repeat("a", 50),
+		strings.Repeat("a", 70) + "@example.org": strings.Repeat("a", team.MaxUser),
 	}
 	for email, want := range cases {
 		ids := userIDs(email)
@@ -360,8 +351,8 @@ func TestUserIDs(t *testing.T) {
 			t.Errorf("userIDs(%q) = %v", email, ids)
 		}
 		for _, id := range ids {
-			if !dnsLabel.MatchString("u-" + id) {
-				t.Errorf("u-%s is not a DNS label", id)
+			if !dnsLabel.MatchString("acme-u-" + id) {
+				t.Errorf("acme-u-%s is not a DNS label", id)
 			}
 		}
 	}
@@ -413,14 +404,14 @@ func TestOnboardCreateAndPair(t *testing.T) {
 	if w := onboardReq(g, http.MethodPost, "/quark8s/create", email, "https://t4.example"); w.Code != http.StatusSeeOther {
 		t.Fatalf("create: %d", w.Code)
 	}
-	if w := onboardReq(g, http.MethodGet, "/quark8s/settings", email, ""); !strings.Contains(w.Body.String(), "u-jane-doe/workspace") {
+	if w := onboardReq(g, http.MethodGet, "/quark8s/settings", email, ""); !strings.Contains(w.Body.String(), "acme-u-jane-doe/workspace") {
 		t.Fatalf("creating page: %s", w.Body)
 	}
 	<-prov.provDone
 	// A second click while it runs (or after) does not provision again.
 	onboardReq(g, http.MethodPost, "/quark8s/create", email, "https://t4.example")
 	waitFor(t, func() bool { ws, _ := reg.Lookup(context.Background(), email); return ws.Status == statusReady })
-	if len(prov.provision) != 1 || prov.provision[0] != (actorRef{"u-jane-doe", "workspace"}) {
+	if len(prov.provision) != 1 || prov.provision[0] != (actorRef{"acme-u-jane-doe", "workspace"}) {
 		t.Fatalf("provisioned %v", prov.provision)
 	}
 
@@ -501,113 +492,6 @@ func waitFor(t *testing.T, cond func() bool) {
 		}
 	}
 	t.Fatal("condition not met")
-}
-
-// --- ddbRegistry ---
-
-type fakeRegDDB struct {
-	items    map[string]map[string]types.AttributeValue
-	tx       []*dynamodb.TransactWriteItemsInput
-	cancel   func(i int) []types.CancellationReason // per TransactWriteItems call
-	puts     []*dynamodb.PutItemInput
-	updateIn *dynamodb.UpdateItemInput
-}
-
-func (f *fakeRegDDB) GetItem(_ context.Context, in *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
-	return &dynamodb.GetItemOutput{Item: f.items[str(in.Key, "pk")]}, nil
-}
-func (f *fakeRegDDB) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
-	f.puts = append(f.puts, in)
-	return &dynamodb.PutItemOutput{}, nil
-}
-func (f *fakeRegDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
-	f.updateIn = in
-	return nil, &types.ConditionalCheckFailedException{}
-}
-func (f *fakeRegDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
-	f.tx = append(f.tx, in)
-	if r := f.cancel(len(f.tx) - 1); r != nil {
-		return nil, &types.TransactionCanceledException{CancellationReasons: r}
-	}
-	return &dynamodb.TransactWriteItemsOutput{}, nil
-}
-
-func reasons(codes ...string) []types.CancellationReason {
-	var r []types.CancellationReason
-	for _, c := range codes {
-		r = append(r, types.CancellationReason{Code: aws.String(c)})
-	}
-	return r
-}
-
-func TestDDBRegistryClaim(t *testing.T) {
-	now := func() time.Time { return time.Unix(1_900_000_000, 0) }
-	// First id owned by another address, second free.
-	f := &fakeRegDDB{cancel: func(i int) []types.CancellationReason {
-		if i == 0 {
-			return reasons("None", "ConditionalCheckFailed", "None")
-		}
-		return nil
-	}}
-	d := &ddbRegistry{ddb: f, users: "users", reqs: "reqs", limit: 10, now: now, requestLogDays: 90}
-	ws, isNew, err := d.Claim(context.Background(), "a.b@example.org", "backend-dev", workspaceConfig{Orchestrator: "t3", Bedrock: true})
-	if err != nil || !isNew || ws.User != "a-b-2" || ws.Ref != (actorRef{"u-a-b-2", "workspace"}) || len(f.tx) != 2 {
-		t.Fatalf("claim = %+v %v %v (%d tx)", ws, isNew, err, len(f.tx))
-	}
-	items := f.tx[1].TransactItems
-	vals := items[1].Update.ExpressionAttributeValues
-	if str(vals, ":ui") != "t3" || !boolAttr(vals, ":br") || str(vals, ":p") != "backend-dev" {
-		t.Fatalf("persona not stored: %+v", items[1].Update.ExpressionAttributeValues)
-	}
-	if str(items[0].Put.Item, "pk") != "EMAIL#a.b@example.org" || str(items[0].Put.Item, "user") != "a-b-2" ||
-		str(items[1].Update.Key, "pk") != "USER#a-b-2" || str(items[2].Update.Key, "pk") != "META#workspaces" ||
-		items[2].Update.ExpressionAttributeValues[":cap"].(*types.AttributeValueMemberN).Value != "10" {
-		t.Fatalf("transaction %+v", items)
-	}
-
-	f = &fakeRegDDB{cancel: func(int) []types.CancellationReason { return reasons("None", "None", "ConditionalCheckFailed") }}
-	d.ddb = f
-	if _, _, err := d.Claim(context.Background(), "c@example.org", "base", workspaceConfig{Orchestrator: "quark"}); !errors.Is(err, errFull) {
-		t.Fatalf("full: %v", err)
-	}
-
-	f = &fakeRegDDB{cancel: func(int) []types.CancellationReason { return reasons("ConditionalCheckFailed", "None", "None") },
-		items: map[string]map[string]types.AttributeValue{
-			"EMAIL#c@example.org": {"user": s("c")},
-			"USER#c": {"email": s("c@example.org"), "ws_atespace": s("u-c"), "ws_actor": s("workspace"), "ws_status": s(statusReady),
-				"git_name": s("C"), "git_email": s("c@example.com"), "github_login": s("octo"), "github_id": n(42), "ws_updated": n(1_900_000_000)},
-		}}
-	d.ddb = f
-	if ws, isNew, err := d.Claim(context.Background(), "c@example.org", "base", workspaceConfig{Orchestrator: "quark"}); err != nil || isNew || ws.Status != statusReady || ws.Ref.atespace != "u-c" ||
-		ws.GitName != "C" || ws.GitEmail != "c@example.com" || ws.GitHubLogin != "octo" || ws.GitHubID != 42 || ws.Updated.Unix() != 1_900_000_000 {
-		t.Fatalf("existing: %+v %v %v", ws, isNew, err)
-	}
-	if ok, err := d.Retry(context.Background(), "c", now()); ok || err != nil {
-		t.Fatalf("retry on a ready workspace: %v %v", ok, err)
-	}
-
-	// A fresh "updating" flag stands; one older than staleUpdate (its script died) reads as ready.
-	for age, want := range map[time.Duration]string{time.Minute: statusUpdating, staleUpdate + time.Minute: statusReady} {
-		f.items["USER#c"]["ws_status"] = s(statusUpdating)
-		f.items["USER#c"]["ws_updated"] = n(now().Add(-age).Unix())
-		if ws, err := d.LookupUser(context.Background(), "c"); err != nil || ws.Status != want {
-			t.Errorf("updating for %v: %+v %v, want %s", age, ws, err, want)
-		}
-	}
-
-	if err := d.Log(context.Background(), requestLog{User: "c", Email: "c@example.org", Action: "pair", Result: "ok",
-		Ref: actorRef{"u-c", "workspace"}, WorkerPod: "ate-workspaces/w", Node: "n1"}); err != nil {
-		t.Fatal(err)
-	}
-	it := f.puts[0].Item
-	if *f.puts[0].TableName != "reqs" || str(it, "pk") != "USER#c" || !strings.HasSuffix(str(it, "sk"), "#pair") ||
-		str(it, "worker_pod") != "ate-workspaces/w" || str(it, "node") != "n1" ||
-		it["ttl"].(*types.AttributeValueMemberN).Value != "1907776000" {
-		t.Fatalf("log item %v", it)
-	}
-	if _, ok := it["detail"]; ok {
-		t.Fatal("empty detail written")
-	}
 }
 
 // --- ateProvisioner ---
@@ -721,10 +605,10 @@ func (f *fakeControl) RevertActor(context.Context, *ateapi.RevertActorRequest, .
 func TestDeleteWorkspaceNamesEgressPolicy(t *testing.T) {
 	fc := &fakeControl{}
 	p := &ateProvisioner{control: func() (ateapi.ControlClient, func(), error) { return fc, func() {}, nil }}
-	if err := p.Delete(context.Background(), actorRef{"u-jane", "extra"}); err != nil {
+	if err := p.Delete(context.Background(), actorRef{"acme-u-jane", "extra"}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"delete-egress:u-jane/extra/default", "delete-actor:u-jane/extra"}
+	want := []string{"delete-egress:acme-u-jane/extra/default", "delete-actor:acme-u-jane/extra"}
 	if !slices.Equal(fc.calls, want) {
 		t.Fatalf("calls %v, want %v", fc.calls, want)
 	}
@@ -733,9 +617,9 @@ func TestDeleteWorkspaceNamesEgressPolicy(t *testing.T) {
 // A retry on a workspace whose node went away reverts it to its snapshot and resumes it.
 func TestProvisionRevertsCrashed(t *testing.T) {
 	fc := &fakeControl{state: ateapi.ActorState_ACTOR_STATE_CRASHED}
-	p := &ateProvisioner{templateDir: "../../k8s/workspaces", egressFile: "../../k8s/workspaces/egress-policy.yaml",
+	p := &ateProvisioner{templateDir: testTemplates, egressFile: testTemplates + "/egress-policy.yaml",
 		pollEvery: time.Millisecond, control: func() (ateapi.ControlClient, func(), error) { return fc, func() {}, nil }}
-	if err := p.Provision(context.Background(), actorRef{"u-jane", "workspace"}, "base", egressOptions{}); err != nil {
+	if err := p.Provision(context.Background(), actorRef{"acme-u-jane", "workspace"}, "base", egressOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(fc.calls[len(fc.calls)-2:], " "); got != "revert resume" {
@@ -743,27 +627,27 @@ func TestProvisionRevertsCrashed(t *testing.T) {
 	}
 }
 
-// Provision uses the real manifests from k8s/workspaces and must not leave them pointing at u-jesse.
+// Provision uses the real manifests from the chart, in the user's own atespace.
 func TestProvisionFromManifests(t *testing.T) {
 	fc := &fakeControl{state: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
-	p := &ateProvisioner{templateDir: "../../k8s/workspaces", egressFile: "../../k8s/workspaces/egress-policy.yaml",
-		image: "registry.example/workspace/base@sha256:abc", pollEvery: time.Millisecond,
-		control: func() (ateapi.ControlClient, func(), error) { return fc, func() {}, nil }}
-	if err := p.Provision(context.Background(), actorRef{"u-jane", "workspace"}, "base", egressOptions{}); err != nil {
+	p := &ateProvisioner{templateDir: testTemplates, egressFile: testTemplates + "/egress-policy.yaml",
+		pollEvery: time.Millisecond,
+		control:   func() (ateapi.ControlClient, func(), error) { return fc, func() {}, nil }}
+	if err := p.Provision(context.Background(), actorRef{"acme-u-jane", "workspace"}, "base", egressOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	want := "atespace template actor:u-jane/" + fc.tmpl.GetMetadata().GetName() + " get-egress egress:u-jane/workspace resume"
+	want := "atespace template actor:acme-u-jane/" + fc.tmpl.GetMetadata().GetName() + " get-egress egress:acme-u-jane/workspace resume"
 	if got := strings.Join(fc.calls, " "); got != want {
 		t.Fatalf("calls %q, want %q", got, want)
 	}
-	if fc.tmpl.GetMetadata().GetAtespace() != "u-jane" || fc.tmpl.GetContainers()[0].GetImage() != p.image {
+	if fc.tmpl.GetMetadata().GetAtespace() != "acme-u-jane" || fc.tmpl.GetContainers()[0].GetImage() == "" {
 		t.Fatalf("template %v", fc.tmpl.GetMetadata())
 	}
 }
 
 func TestProvisionPersona(t *testing.T) {
 	dir := t.TempDir()
-	base, err := os.ReadFile("../../k8s/workspaces/template-base.yaml")
+	base, err := os.ReadFile(testTemplates + "/template-base.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -774,17 +658,16 @@ func TestProvisionPersona(t *testing.T) {
 		}
 	}
 	fc := &fakeControl{state: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
-	p := &ateProvisioner{templateDir: dir, egressFile: "../../k8s/workspaces/egress-policy.yaml", image: "registry.example/base@sha256:abc",
+	p := &ateProvisioner{templateDir: dir, egressFile: testTemplates + "/egress-policy.yaml",
 		pollEvery: time.Millisecond, control: func() (ateapi.ControlClient, func(), error) { return fc, func() {}, nil }}
-	if err := p.Provision(context.Background(), actorRef{"u-jane", "workspace"}, "frontend-dev", egressOptions{}); err != nil {
+	if err := p.Provision(context.Background(), actorRef{"acme-u-jane", "workspace"}, "frontend-dev", egressOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	// The base image override belongs to base only.
-	if !strings.HasPrefix(fc.tmpl.GetMetadata().GetName(), "workspace-frontend-dev-v") || fc.tmpl.GetContainers()[0].GetImage() == p.image {
+	if !strings.HasPrefix(fc.tmpl.GetMetadata().GetName(), "workspace-frontend-dev-v") {
 		t.Fatalf("template %v image %q", fc.tmpl.GetMetadata(), fc.tmpl.GetContainers()[0].GetImage())
 	}
 	for _, bad := range []string{"../base", "a/b", "Base", "-x", "nope"} {
-		if err := p.Provision(context.Background(), actorRef{"u-jane", "workspace"}, bad, egressOptions{}); err == nil {
+		if err := p.Provision(context.Background(), actorRef{"acme-u-jane", "workspace"}, bad, egressOptions{}); err == nil {
 			t.Errorf("persona %q provisioned", bad)
 		}
 	}
@@ -823,7 +706,7 @@ func TestProvisionVariants(t *testing.T) {
 	// Like kind, synthesize the SRE template before its first ECR pin.
 	dir := t.TempDir()
 	for _, name := range []string{"template-base.yaml", "template-engineering.yaml", "bedrock-env.yaml"} {
-		data, err := os.ReadFile("../../k8s/workspaces/" + name)
+		data, err := os.ReadFile(testTemplates + "/" + name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -841,10 +724,10 @@ func TestProvisionVariants(t *testing.T) {
 		for _, ui := range []string{"quark", "t3", "paperclip"} {
 			for _, want := range []bool{true, false} {
 				fc := &fakeControl{state: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
-				p := &ateProvisioner{templateDir: dir, egressFile: "../../k8s/workspaces/egress-policy.yaml",
+				p := &ateProvisioner{templateDir: dir, egressFile: testTemplates + "/egress-policy.yaml",
 					pollEvery: time.Millisecond, control: func() (ateapi.ControlClient, func(), error) { return fc, func() {}, nil }}
 				cfg := workspaceConfig{Orchestrator: ui, Bedrock: want}
-				if err := p.Provision(t.Context(), actorRef{"u-jane", "workspace"}, persona, egressOptions{workspaceConfig: cfg}); err != nil {
+				if err := p.Provision(t.Context(), actorRef{"acme-u-jane", "workspace"}, persona, egressOptions{workspaceConfig: cfg}); err != nil {
 					t.Fatal(err)
 				}
 				if !strings.HasPrefix(fc.tmpl.Metadata.Name, cfg.prefix()+"workspace-"+persona+"-v") {
@@ -852,7 +735,7 @@ func TestProvisionVariants(t *testing.T) {
 				}
 				bedrock := false
 				for _, r := range fc.pol.GetRules() {
-					bedrock = bedrock || slices.Contains(r.GetHttp().GetHostnames(), "bedrock-proxy.agent-system.svc.cluster.local")
+					bedrock = bedrock || slices.Contains(r.GetHttp().GetHostnames(), "bedrock-proxy.slipway-acme.svc.cluster.local")
 				}
 				env := false
 				active := "quark"
@@ -906,9 +789,6 @@ func TestTeams(t *testing.T) {
 	}
 	if got := groupList([]string{"zz, kc_eng", "", "aa,zz"}); got != "aa,kc_eng,zz" {
 		t.Errorf("groupList %q", got)
-	}
-	if got := storedGroups("aa,quark8s_admins,quark8s,xquark8s_users,quark8s_users,custom-admin", parseAdminGroups("custom-admin")); got != "quark8s_admins,quark8s_users,custom-admin" {
-		t.Errorf("storedGroups %q", got)
 	}
 	if got := tm.teamGroups("aa,quark8s_admins,kc_eng"); len(got) != 2 || got[0] != "quark8s_admins" || got[1] != "kc_eng" {
 		t.Errorf("teamGroups %q", got)
@@ -1100,7 +980,7 @@ func TestGitIdentitySave(t *testing.T) {
 	if w := gitForm(g, email, "https://t4.example", " Jane Doe ", "jd@example.com"); !strings.Contains(w.Body.String(), "Saved. git in your workspace") {
 		t.Fatalf("save: %s", w.Body)
 	}
-	if reg.ws[email].GitName != "Jane Doe" || len(prov.git) != 1 || prov.git[0] != "u-jane-doe Jane Doe <jd@example.com>" {
+	if reg.ws[email].GitName != "Jane Doe" || len(prov.git) != 1 || prov.git[0] != "acme-u-jane-doe Jane Doe <jd@example.com>" {
 		t.Fatalf("stored %+v pushed %v", reg.ws[email], prov.git)
 	}
 	prov.gitErr = errors.New("HTTP 404")
@@ -1117,11 +997,11 @@ func TestProvisionSetsDefaultGitIdentity(t *testing.T) {
 	onboardReq(g, http.MethodPost, "/quark8s/create", "jane.doe@example.org", "https://t4.example")
 	<-prov.provDone
 	waitFor(t, func() bool { prov.mu.Lock(); defer prov.mu.Unlock(); return len(prov.git) == 1 })
-	if prov.git[0] != "u-jane-doe jane.doe <jane.doe@example.org>" {
+	if prov.git[0] != "acme-u-jane-doe jane.doe <jane.doe@example.org>" {
 		t.Fatalf("pushed %v", prov.git)
 	}
 	waitFor(t, func() bool { prov.mu.Lock(); defer prov.mu.Unlock(); return len(prov.labels) == 1 })
-	if prov.labels[0] != "u-jane-doe jane-doe@ip-10-42-0-1 " {
+	if prov.labels[0] != "acme-u-jane-doe jane-doe@ip-10-42-0-1 " {
 		t.Fatalf("host label %v", prov.labels)
 	}
 }
@@ -1143,12 +1023,12 @@ func TestHostLabel(t *testing.T) {
 func TestRefreshHostLabelPushesChanges(t *testing.T) {
 	prov := &fakeProv{}
 	g := newGateway("X-Forwarded-Email", newMemRegistry(nil), prov, 8080, &routerDialer{})
-	ws := &workspace{User: "u1", Ref: actorRef{atespace: "u-u1", name: "workspace"}, Status: statusReady}
+	ws := &workspace{User: "u1", Ref: actorRef{atespace: "acme-u-u1", name: "workspace"}, Status: statusReady}
 	g.refreshHostLabel(ws)
 	g.refreshHostLabel(ws) // unchanged: not pushed again
 	ws.GitHubLogin = "octo"
 	g.refreshHostLabel(ws)
-	want := []string{"u-u1 u1@ip-10-42-0-1 ", "u-u1 octo@ip-10-42-0-1 octo"}
+	want := []string{"acme-u-u1 u1@ip-10-42-0-1 ", "acme-u-u1 octo@ip-10-42-0-1 octo"}
 	if strings.Join(prov.labels, "|") != strings.Join(want, "|") {
 		t.Fatalf("pushed %q, want %q", prov.labels, want)
 	}
@@ -1339,56 +1219,6 @@ func TestValidWorkspaceName(t *testing.T) {
 	}
 }
 
-func TestDDBRegistryExtra(t *testing.T) {
-	now := func() time.Time { return time.Unix(1_900_000_000, 0) }
-	owner := &workspace{User: "jane", Email: "jane@example.org", Ref: actorRef{"u-jane", actorName}}
-	none := func(int) []types.CancellationReason { return nil }
-	f := &fakeRegDDB{cancel: none}
-	d := &ddbRegistry{ddb: f, users: "users", reqs: "reqs", limit: 10, now: now}
-	x, err := d.ClaimExtra(context.Background(), owner, "kc", "engineering", workspaceConfig{Orchestrator: "t3", Bedrock: true})
-	if err != nil || x.Ref != (actorRef{"u-jane", "kc"}) || x.Status != statusCreating || len(f.tx) != 1 {
-		t.Fatalf("claim extra %+v %v", x, err)
-	}
-	items := f.tx[0].TransactItems
-	if readConfig(items[1].Put.Item) != x.workspaceConfig || str(items[0].Update.Key, "pk") != "NAME#kc" || str(items[1].Put.Item, "pk") != "WS#jane#kc" || str(items[1].Put.Item, "ws_atespace") != "u-jane" ||
-		str(items[1].Put.Item, "persona") != "engineering" || str(items[2].Update.Key, "pk") != "USER#jane" ||
-		str(items[3].Update.Key, "pk") != "META#workspaces" {
-		t.Fatalf("claim transaction %+v", items)
-	}
-	for reason, want := range map[int]error{0: errNameTaken, 1: errNameTaken, 3: errFull} {
-		r := []string{"None", "None", "None", "None"}
-		r[reason] = "ConditionalCheckFailed"
-		d.ddb = &fakeRegDDB{cancel: func(int) []types.CancellationReason { return reasons(r...) }}
-		if _, err := d.ClaimExtra(context.Background(), owner, "kc", "base", workspaceConfig{Orchestrator: "quark"}); !errors.Is(err, want) {
-			t.Errorf("cancelled at %d: %v, want %v", reason, err, want)
-		}
-	}
-
-	f = &fakeRegDDB{cancel: none, items: map[string]map[string]types.AttributeValue{
-		"WS#jane#kc":   {"ws_atespace": s("u-jane"), "ws_actor": s("kc"), "ws_status": s(statusReady), "persona": s("base")},
-		"WS#jane#gone": {"ws_atespace": s("u-jane"), "ws_actor": s("gone"), "ws_status": s(statusDeleted)},
-		"WS#jane#evil": {"ws_atespace": s("u-joe"), "ws_actor": s("evil"), "ws_status": s(statusReady)},
-	}}
-	d.ddb = f
-	if x, err := d.Extra(context.Background(), owner, "kc"); err != nil || x == nil || x.Ref != (actorRef{"u-jane", "kc"}) || x.Status != statusReady {
-		t.Errorf("extra %+v %v", x, err)
-	}
-	if x, err := d.Extra(context.Background(), owner, "gone"); err != nil || x != nil {
-		t.Errorf("deleted extra %+v %v", x, err)
-	}
-	if x, err := d.Extra(context.Background(), owner, "evil"); err == nil || x != nil {
-		t.Errorf("extra outside its owner's atespace %+v %v", x, err)
-	}
-	if err := d.DeleteExtra(context.Background(), "jane", "kc"); err != nil || len(f.tx) != 1 {
-		t.Fatalf("delete %v", err)
-	}
-	items = f.tx[0].TransactItems
-	if str(items[0].Update.Key, "pk") != "WS#jane#kc" || str(items[1].Update.Key, "pk") != "NAME#kc" ||
-		str(items[1].Update.ExpressionAttributeValues, ":u") != "jane" || str(items[3].Update.Key, "pk") != "META#workspaces" {
-		t.Fatalf("delete transaction %+v", items)
-	}
-}
-
 // An admin creates an extra workspace in their own atespace, it gets their SSH keys, and deleting it frees its name.
 func TestExtraWorkspaces(t *testing.T) {
 	const email, origin = "jane.doe@example.org", "https://t4.example"
@@ -1426,7 +1256,7 @@ func TestExtraWorkspaces(t *testing.T) {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
 	}
 	<-prov.provDone
-	ref := actorRef{"u-jane-doe", "kc-eng"}
+	ref := actorRef{"acme-u-jane-doe", "kc-eng"}
 	waitFor(t, func() bool {
 		prov.mu.Lock()
 		defer prov.mu.Unlock()
@@ -1434,7 +1264,7 @@ func TestExtraWorkspaces(t *testing.T) {
 	})
 	prov.mu.Lock()
 	if len(prov.provision) != 1 || prov.provision[0] != ref || prov.personas[0] != "engineering" ||
-		!slices.Contains(prov.git, "u-jane-doe jane.doe <jane.doe@example.org>") {
+		!slices.Contains(prov.git, "acme-u-jane-doe jane.doe <jane.doe@example.org>") {
 		t.Errorf("provisioned %v %v, git %v", prov.provision, prov.personas, prov.git)
 	}
 	prov.mu.Unlock()
@@ -1512,11 +1342,11 @@ func testSwitchToExtra(t *testing.T, g *gateway, post func(email, path, groups s
 	}
 	sw := &http.Cookie{Name: extraCookie, Value: "kc-eng"}
 	other := &http.Cookie{Name: "quark_pref", Value: "s"}
-	if get("quark8s_admins", sw, other); got != (actorRef{"u-jane-doe", "kc-eng"}) || strings.Contains(gotCookie, extraCookie) ||
+	if get("quark8s_admins", sw, other); got != (actorRef{"acme-u-jane-doe", "kc-eng"}) || strings.Contains(gotCookie, extraCookie) ||
 		!strings.Contains(gotCookie, "quark_pref=s") {
 		t.Errorf("switched request went to %v with cookies %q", got, gotCookie)
 	}
-	if get("quark8s_admins", other); got != (actorRef{"u-jane-doe", "workspace"}) {
+	if get("quark8s_admins", other); got != (actorRef{"acme-u-jane-doe", "workspace"}) {
 		t.Errorf("unswitched request went to %v", got)
 	}
 	for name, w := range map[string]*httptest.ResponseRecorder{

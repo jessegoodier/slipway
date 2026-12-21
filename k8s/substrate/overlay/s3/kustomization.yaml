@@ -1,0 +1,15 @@
+# Substrate on any cluster with S3-compatible storage. scripts/slipway_platform.py copies this to
+# manifests/ate-install/aws in the upstream checkout (the AWS patch's profile) and fills in STORAGE_*.
+# Like overlay/aws but: storage credentials from a Secret, and no kubelet image credential provider, so workspace and worker
+# images must be pullable without a login.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ./ate-api-server
+  - ../ate-idp-server.yaml
+  - ../ate-controller.yaml
+  - ./atelet
+  - ../atenet-router.yaml
+  - ../ate-system-networkpolicies.yaml
+  - ./ate-otel-config.yaml

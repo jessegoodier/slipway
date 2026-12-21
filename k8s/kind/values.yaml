@@ -1,0 +1,20 @@
+# charts/slipway on kind (scripts/kind.py adds the images, addresses and .env's settings). One replica of everything, and no
+# SSO: dev-sso signs everyone in as one identity and sends no ID token to check.
+oauth2Proxy: { enabled: false }
+oidc: { enforceIdToken: false }
+route: { type: none }
+adminGroups: [quark8s_admins]
+multiWorkspaceGroups: [quark8s_multi_workspaces]
+gateway:
+  replicas: 1
+  prometheusUrl: http://kube-prometheus-stack-prometheus.monitoring.svc:9090 # `just kind-monitoring`
+credentialProvider: { replicas: 1 }
+ssh: { replicas: 1 }
+# The worker's 9 GiB (kind.py WORKERS) hold two workspaces, of all teams together.
+workspaces:
+  cap: 2
+  cpuMillicores: 2000
+  memoryBytes: 4294967296
+postgres:
+  storage: 1Gi
+  backup: { storage: 1Gi }

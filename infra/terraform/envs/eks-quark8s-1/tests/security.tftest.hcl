@@ -50,9 +50,6 @@ mock_provider "aws" {
       arn = "arn:aws:s3:::eks-quark8s-1-prompt-logs-123456789012"
     }
   }
-  mock_resource "aws_dynamodb_table" {
-    defaults = { arn = "arn:aws:dynamodb:us-east-1:123456789012:table/mock-table" }
-  }
 }
 
 override_module {
@@ -90,7 +87,13 @@ override_module {
 }
 
 variables {
-  dns_zone_id      = "Z123456789"
+  dns_zone_id     = "Z123456789"
+  platform_domain = "example.com"
+  teams = {
+    acme   = { hostname = "acme.example.com" }
+    globex = { hostname = "globex.example.com" }
+  }
+  enable_ecr       = true
   github_owner     = "example-org"
   github_owner_id  = "12345678"
   github_repo_name = "quark8s"
@@ -114,14 +117,18 @@ run "default_security_invariants" {
     condition     = length(aws_budgets_budget.bedrock) == 0 && length(aws_budgets_budget_action.bedrock_stop) == 0 && length(aws_iam_policy.bedrock_stop) == 0
     error_message = "Bedrock budget hard-stop resources must stay disabled when enable_bedrock is false."
   }
+
+  assert {
+    condition     = !local.eks_endpoint_public_access && local.eks_endpoint_public_access_cidrs == null
+    error_message = "EKS API endpoint must remain private-only (with null public CIDRs) when api_public_cidrs is empty."
+  }
 }
 
 run "bedrock_enabled_security_invariants" {
   command = plan
 
   variables {
-    enable_bedrock      = true
-    oidc_allowed_groups = ["quark8s_admins", "quark8s_users", "quark8s_profile_engineering", "quark8s_profile_bedrock_users"]
+    enable_bedrock = true
   }
 
   assert {
@@ -150,7 +157,6 @@ run "bedrock_budget_hard_stop_is_least_privilege" {
 
   variables {
     enable_bedrock             = true
-    oidc_allowed_groups        = ["quark8s_admins", "quark8s_users", "quark8s_profile_engineering", "quark8s_profile_bedrock_users"]
     bedrock_monthly_budget_usd = 500
     bedrock_budget_alert_email = "finops@example.com"
   }
@@ -223,7 +229,6 @@ run "bedrock_budget_requires_email" {
 
   variables {
     enable_bedrock             = true
-    oidc_allowed_groups        = ["quark8s_admins", "quark8s_users", "quark8s_profile_engineering", "quark8s_profile_bedrock_users"]
     bedrock_monthly_budget_usd = 500
     bedrock_budget_alert_email = ""
   }
@@ -233,79 +238,167 @@ run "bedrock_budget_requires_email" {
   ]
 }
 
-# Gateway group policy (oidc.tf): roles come only from their own variables, and every role's group can sign in.
-run "group_policy_defaults" {
+run "no_github_push_role_without_ecr" {
   command = plan
 
-  assert {
-    condition     = output.admin_groups == tolist(["quark8s_admins"]) && output.multi_workspace_groups == tolist(["quark8s_multi_workspaces"]) && output.persona_groups == tolist(["quark8s_profile_engineering=engineering"])
-    error_message = "Default gateway group policy must match k8s/platform/workspace-gateway/deployment.yaml."
+  variables {
+    enable_ecr = false
   }
 
   assert {
-    condition     = !contains(output.oidc_allowed_groups, "quark8s_profile_bedrock_users")
-    error_message = "With Bedrock off by default, the Bedrock group must not be able to sign in by default."
+    condition     = length(aws_iam_role.github_images) == 0 && length(aws_ecr_repository.this) == 0 && output.substrate_image_repo == "ghcr.io/agent-substrate/substrate"
+    error_message = "Without enable_ecr there must be no repositories, no push role, and Substrate must come from ghcr.io."
   }
 }
 
-run "admin_group_must_sign_in" {
-  command = plan
-
-  variables {
-    admin_groups = ["quark8s_admins_typo"]
-  }
-
-  expect_failures = [var.admin_groups]
-}
-
-run "admin_groups_never_empty" {
-  command = plan
-
-  variables {
-    admin_groups = []
-  }
-
-  expect_failures = [var.admin_groups]
-}
-
-run "multi_workspace_groups_never_empty" {
-  command = plan
-
-  variables {
-    multi_workspace_groups = []
-  }
-
-  expect_failures = [var.multi_workspace_groups]
-}
-
-run "persona_group_must_sign_in" {
-  command = plan
-
-  variables {
-    persona_groups = ["quark8s_profile_typo=engineering"]
-  }
-
-  expect_failures = [var.persona_groups]
-}
-
-run "persona_rule_needs_a_persona" {
-  command = plan
-
-  variables {
-    persona_groups = ["quark8s_profile_engineering"]
-  }
-
-  expect_failures = [var.persona_groups]
-}
-
-run "bedrock_group_must_sign_in_when_bedrock_is_on" {
+# Teams (teams.tf).
+run "teams_become_platform_yaml_and_values" {
   command = plan
 
   variables {
     enable_bedrock = true
+    teams = {
+      acme   = { hostname = "acme.example.com", bedrock = true }
+      globex = { hostname = "globex.example.com" }
+    }
   }
 
-  expect_failures = [var.bedrock_groups]
+  assert {
+    condition     = yamldecode(output.platform_yaml).teams == [{ id = "acme" }, { id = "globex" }]
+    error_message = "platform.yaml must list every team."
+  }
+
+  assert {
+    condition     = output.team_values["globex"].hostname == "globex.example.com" && !can(output.team_values["globex"].bedrock) && output.team_values["acme"].bedrock.enabled
+    error_message = "Bedrock must be on only in the values of the team that asked for it."
+  }
+
+  # The Pod Identity association is what lets a namespace use the AWS role.
+  assert {
+    condition     = keys(aws_eks_pod_identity_association.finops_proxy) == ["acme"] && aws_eks_pod_identity_association.finops_proxy["acme"].namespace == "slipway-acme" && aws_eks_pod_identity_association.finops_proxy["acme"].service_account == "bedrock-finops-proxy"
+    error_message = "Only acme's Bedrock proxy may use the AWS role."
+  }
+
+  assert {
+    condition     = keys(output.team_bedrock_values) == ["acme"] && length(output.team_bedrock_values["acme"].modelProfiles) == 3
+    error_message = "Only acme gets values for its Bedrock proxy, with every model's application inference profile."
+  }
+}
+
+run "hibernating_removes_the_associations" {
+  command = plan
+
+  variables {
+    hibernate      = true
+    enable_bedrock = true
+    teams          = { acme = { hostname = "acme.example.com", bedrock = true } }
+  }
+
+  assert {
+    condition     = length(aws_eks_pod_identity_association.finops_proxy) == 0 && length(aws_db_instance.substrate) == 1 && length(aws_iam_role.finops_proxy) == 1
+    error_message = "Hibernating must keep RDS and the roles, and drop what belongs to the cluster."
+  }
+}
+
+run "team_bedrock_needs_enable_bedrock" {
+  command = plan
+
+  variables {
+    teams = { acme = { hostname = "acme.example.com", bedrock = true } }
+  }
+
+  expect_failures = [var.teams]
+}
+
+run "team_id_is_checked" {
+  command = plan
+
+  variables {
+    teams = { "acme-corp" = { hostname = "acme.example.com" } }
+  }
+
+  expect_failures = [var.teams]
+}
+
+run "team_hostname_must_be_under_the_certificate" {
+  command = plan
+
+  variables {
+    teams = { acme = { hostname = "a.acme.example.com" } }
+  }
+
+  expect_failures = [var.teams]
+}
+
+run "team_hostname_outside_the_domain" {
+  command = plan
+
+  variables {
+    teams = { acme = { hostname = "acme.example.org" } }
+  }
+
+  expect_failures = [var.teams]
+}
+
+run "team_hostnames_are_unique" {
+  command = plan
+
+  variables {
+    teams = {
+      acme   = { hostname = "acme.example.com" }
+      globex = { hostname = "acme.example.com" }
+    }
+  }
+
+  expect_failures = [var.teams]
+}
+
+run "at_least_one_team" {
+  command = plan
+
+  variables {
+    teams = {}
+  }
+
+  expect_failures = [var.teams]
+}
+
+# Substrate's database (rds.tf).
+run "bundled_database_creates_no_rds" {
+  command = plan
+
+  variables {
+    substrate_database = "bundled"
+  }
+
+  assert {
+    condition     = length(aws_db_instance.substrate) == 0 && length(aws_secretsmanager_secret.substrate_db) == 0 && length(aws_vpc_security_group_ingress_rule.rds_from_nodes) == 0 && output.rds_endpoint == null
+    error_message = "substrate_database = bundled must create nothing in RDS."
+  }
+}
+
+run "bundled_database_cannot_hibernate" {
+  command = plan
+
+  variables {
+    substrate_database = "bundled"
+    hibernate          = true
+  }
+
+  expect_failures = [var.substrate_database]
+}
+
+run "api_public_cidrs_allows_listed_host_addresses" {
+  command = plan
+
+  variables {
+    api_public_cidrs = ["203.0.113.10/32", "203.0.113.11/32"]
+  }
+
+  assert {
+    condition     = local.eks_endpoint_public_access && local.eks_endpoint_public_access_cidrs == tolist(["203.0.113.10/32", "203.0.113.11/32"])
+    error_message = "Setting api_public_cidrs must enable the public endpoint for exactly the listed /32 CIDRs."
+  }
 }
 
 run "api_public_cidrs_refuse_the_whole_internet" {
@@ -323,6 +416,16 @@ run "api_public_cidrs_refuse_wide_ranges" {
 
   variables {
     api_public_cidrs = ["10.0.0.0/8"]
+  }
+
+  expect_failures = [var.api_public_cidrs]
+}
+
+run "api_public_cidrs_refuse_non_host_cidrs" {
+  command = plan
+
+  variables {
+    api_public_cidrs = ["203.0.113.0/24"]
   }
 
   expect_failures = [var.api_public_cidrs]

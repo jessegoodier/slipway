@@ -80,7 +80,7 @@ func openLink(name, current string) string {
 	return switchPath + "?name=" + url.QueryEscape(name)
 }
 
-// templateVersionOf is the version suffix of a template name (workspace-<persona>-v<n>, as scripts/workspace.py names them).
+// templateVersionOf is the version suffix of a template name (workspace-<persona>-v<n>, as the chart names them).
 var templateVersionOf = regexp.MustCompile(`^workspace-[a-z0-9-]+-(v\d+)$`)
 
 func templateVersion(name string) string {
@@ -151,7 +151,7 @@ func (g *gateway) workspaceRows(owner *workspace, extras []*workspace, current s
 			p = rows[i].prefix() + p
 		}
 		rows[i].Latest = p
-		// Any difference, as `scripts/workspace.py migrate`: template numbers are not always ordered (kind's carry a
+		// Any difference, as `workspace-gateway migrate`: template numbers are not ordered (they carry a
 		// checksum, changelog.go), and the files are what the workspace should run.
 		rows[i].Update = p != "" && p != live[i]
 	}
