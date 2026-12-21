@@ -3,7 +3,7 @@ package main
 import (
 	"encoding/json"
 
-	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
+	"github.com/aws/smithy-go/eventstream"
 )
 
 // pricingVersion is written to every ledger row; bump it whenever the table below changes.
