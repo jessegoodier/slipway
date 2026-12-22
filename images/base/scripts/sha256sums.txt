@@ -10,13 +10,13 @@ d80197ac0733872d1795134df8cd252d07f49813996312da0e40827e9abc451c  https://github
 eb8f0373b712c82e328f85665d1db98ca3442c7e3a7bf6ba64bc9cbaaf94d5d5  https://github.com/astral-sh/ruff/releases/download/0.17.8/ruff-x86_64-unknown-linux-gnu.tar.gz
 8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef  https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-unknown-linux-gnu.tar.gz
 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
-23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d  https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-aarch64-unknown-linux-musl.tar.gz
-409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e  https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz
+0f87f3faa0b6de4316e75e599543d9011476299702015191ad085870466125ca  https://github.com/casey/just/releases/download/1.60.0/just-1.60.0-aarch64-unknown-linux-musl.tar.gz
+c8f0c3c43a4ad4061857a491dce23427f2828f24cff2ebb6dd8d8024ba79a131  https://github.com/casey/just/releases/download/1.60.0/just-1.60.0-x86_64-unknown-linux-musl.tar.gz
 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e  https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz
 46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02  https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_arm64.tar.gz
 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758  https://github.com/golangci/golangci-lint/releases/download/v2.16.0/golangci-lint-2.16.0-linux-amd64.tar.gz
-f1312b020e83d540e049782db83863f870e76f559a358a41ce264085cbff4875  https://github.com/jdx/mise/releases/download/v2026.12.13/mise-v2026.12.13-linux-arm64.tar.gz
-743da6b13d85ecad24873e2346bbcb413227170857c1a307f6ce119b4ca53fe3  https://github.com/jdx/mise/releases/download/v2026.12.13/mise-v2026.12.13-linux-x64.tar.gz
+c89d1af453f34a5042d274ea84bba4a4ac31f26ef129f1c7ce0a0d86dbb1e648  https://github.com/jdx/mise/releases/download/v2026.12.14/mise-v2026.12.14-linux-arm64.tar.gz
+96d3df4db1da424866732d9b0c1b7341b9ecc7b8e683268b301369e7bd8321a3  https://github.com/jdx/mise/releases/download/v2026.12.14/mise-v2026.12.14-linux-x64.tar.gz
 9712220c831772cd6f82598900dafb30542ba525d0345d8b0b7eda5fe7bd12ee  https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_amd64.tar.gz
 8c6ab9c3986a59dc25ae18ae26218e06f8195539879057cc1455acaaf197e9c0  https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_arm64.tar.gz
 16e3f22dcad0a3263d8c8908961ab085a7ccdfcbc69abd9400f262a7def0f931  https://github.com/pingdotgg/t3code/releases/download/v0.1.17/t3-0.1.17-linux-arm64.tar.gz
