@@ -31,7 +31,7 @@ zig = "0.17.1"
 "github:rust-cross/cargo-zigbuild" = "0.25.1"
 
 # ---- Shell: bash prompt (/etc/starship.toml, loaded by /etc/bash/workspace.bash) ----
-starship = "1.28.0"
+starship = "1.28.1"
 
 # ---- Quark's Setup requirements: every project keeps its issues, decisions and memory in Beads, which runs on Dolt ----
 "github:gastownhall/beads" = { version = "1.4.0", bin = "bd" }

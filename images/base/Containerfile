@@ -16,7 +16,7 @@ ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad771
 # Published tag of both images (semver). scripts/image-bump-versions.py raises the patch on every run; minor/major by
 # hand. A published tag is never overwritten, so a rebuilt image needs a new value. Each stage takes it
 # in only before its last layer, so a bump rebuilds just that layer (and the SRE stage).
-ARG IMAGE_VERSION=0.4.21
+ARG IMAGE_VERSION=0.4.22
 # Quark, built from source by scripts/build-quark.sh in the quark-build stage below. QUARK_REF is a branch or tag.
 # The checkout below resolves it at build time, so a moved branch rebuilds this stage. The revision lands in
 # /opt/quark/COMMIT; it is not pinned in this file. A published image still needs a new IMAGE_VERSION
@@ -71,10 +71,10 @@ ARG NODE_VERSION=26.15.1
 ARG UV_VERSION=0.14.0
 ARG RUFF_VERSION=0.17.8
 ARG PRE_COMMIT_VERSION=4.7.0
-ARG JUST_VERSION=1.59.0
+ARG JUST_VERSION=1.60.0
 ARG YQ_VERSION=4.55.1
 ARG GH_VERSION=2.108.0
-ARG MISE_VERSION=2026.12.13
+ARG MISE_VERSION=2026.12.14
 # ble.sh (bash syntax highlighting and autosuggestions). Past 2023's 0.4.0-devel3 it publishes only rolling "nightly"
 # releases, so the pin is a dated build: <date>+<commit>, the suffix of ble-nightly-<date>+<commit>.tar.xz. Moved by
 # hand (scripts/image-bump-tools.py does not know it); then run scripts/image-checksums.py.
@@ -335,7 +335,7 @@ ENV RUSTUP_HOME=/opt/rustup \
 # carries their traffic. Workspaces with the Bedrock SSO grant get bedrock-env.yaml, which points Claude Code at Bedrock instead.
 # Claude Code via the official npm package (the supported npm install path; the
 # package pulls a native binary through an optional platform dependency).
-ARG CLAUDE_CODE_VERSION=2.1.353
+ARG CLAUDE_CODE_VERSION=2.1.355
 # OpenAI Codex CLI (`codex`): npm package; the native binary comes from a per-platform optional dependency, no
 # install script.
 ARG CODEX_VERSION=0.179.0
@@ -431,7 +431,7 @@ RUN --mount=type=bind,source=editor/proxy,target=/src/workspace-web \
     CGO_ENABLED=0 MISE_DATA_DIR=/opt/mise mise exec -- go build -trimpath -o /usr/local/bin/workspace-web /src/workspace-web/main.go
 
 # Bob's optional OfficeCLI downloads an unverified binary; exclude it from the image.
-ARG BOB_VERSION=2.1.0
+ARG BOB_VERSION=2.2.0
 # Bob sends a placeholder API key that the credential provider replaces at egress.
 ENV BOB_API_KEY=placeholder
 RUN without-trust-env env OFFICECLI_SKIP_BINARY_DOWNLOAD=1 npm install -g --no-fund --no-audit \
@@ -477,7 +477,7 @@ COPY sre-rootfs/ /
 
 # Pi coding agent (`pi`): npm package, installed with --ignore-scripts. No credentials: users sign in with their own
 # account (`/login` in pi). workspace-entrypoint seeds its settings only where it is installed.
-ARG PI_VERSION=1.10.0
+ARG PI_VERSION=1.11.0
 RUN without-trust-env npm install -g --ignore-scripts --no-fund --no-audit --registry=https://registry.npmjs.org/ \
       "@earendil-works/pi-coding-agent@${PI_VERSION}" \
  && npm cache clean --force
