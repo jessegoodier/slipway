@@ -13,6 +13,12 @@
 # title and add anything a user would notice before merging. The gateway refuses to load a malformed file and shows
 # versions without notes instead.
 
+- version: 0.4.24
+  date: "2026-12-23"
+  title: Rebuild with the latest system packages
+  changes:
+    - Ubuntu packages updated to their latest security fixes.
+
 - version: 0.4.23
   date: "2026-12-23"
   title: Agent and tool updates

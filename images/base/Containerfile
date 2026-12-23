@@ -16,7 +16,7 @@ ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad771
 # Published tag of both images (semver). scripts/image-bump-versions.py raises the patch on every run; minor/major by
 # hand. A published tag is never overwritten, so a rebuilt image needs a new value. Each stage takes it
 # in only before its last layer, so a bump rebuilds just that layer (and the SRE stage).
-ARG IMAGE_VERSION=0.4.23
+ARG IMAGE_VERSION=0.4.24
 # Quark, built from source by scripts/build-quark.sh in the quark-build stage below. QUARK_REF is a branch or tag.
 # The checkout below resolves it at build time, so a moved branch rebuilds this stage. The revision lands in
 # /opt/quark/COMMIT; it is not pinned in this file. A published image still needs a new IMAGE_VERSION
