@@ -115,7 +115,12 @@ jobs:
         run: |
           for name in $MISSING; do
             docker tag "workspace/$name:$VERSION-$LOCAL_SUFFIX" "$IMAGES/workspace-$name:$TAG"
-            docker push "$IMAGES/workspace-$name:$TAG"
+            # GHCR pushes of these multi-GB images sometimes time out; layers already uploaded are not sent again.
+            for attempt in 1 2 3; do
+              docker push "$IMAGES/workspace-$name:$TAG" && break
+              [ "$attempt" -lt 3 ] || exit 1
+              sleep $((attempt * 30))
+            done
             docker rmi "$IMAGES/workspace-$name:$TAG"
           done
 
