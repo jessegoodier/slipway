@@ -155,6 +155,9 @@ jobs:
           scripts/image-bump-tools.py --urgent "$RUNNER_TEMP/critical-paths.txt"
           scripts/image-bump-versions.py
           scripts/image-changelog.py # drafts the dashboard's changelog entry; edit it in the PR
+          # The changelog is a chart file, so ci's version check needs a new chart version in this commit, not only in
+          # the later pin: a run that stops before the pin leaves the PR open, and ci runs on it when it is updated.
+          scripts/chart-version.py bump --base HEAD
           echo "tag=$(sed -n 's/^ARG IMAGE_VERSION=//p' images/base/Containerfile)" >> "$GITHUB_OUTPUT"
 
       # ci-workspace-image-build never pushes a tag twice, so a tag left by a closed PR would ship that PR's stale image.
@@ -194,7 +197,7 @@ jobs:
           sha=$(git rev-parse HEAD)
           git push -f origin "$BRANCH"
           url=$(gh pr create --base "${{ github.ref_name }}" --head "$BRANCH" --title "images: bump workspace images to $TAG" \
-            --body "Automated by the \`update-workspace-images\` workflow ([run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}); reason: $REASON; the run's summary lists the version changes). \`ci\` and \`ci-workspace-image-build\` are testing $TAG and publishing it to GHCR; this PR auto-merges when both pass, with the new digests pinned in \`charts/slipway/values.yaml\`. Then upgrade each team (\`just team-deploy\`, \`just team-migrate\`; kind: \`just kind-up\`, \`just kind-migrate\`). If the build fails, close this and raise \`IMAGE_VERSION\` on main: part of $TAG may already be published.")
+            --body "Automated by the \`update-workspace-images\` workflow ([run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}); reason: $REASON; the run's summary lists the version changes). \`ci\` and \`ci-workspace-image-build\` are testing $TAG and publishing it to GHCR; this PR auto-merges when both pass, with the new digests pinned in \`charts/slipway/values.yaml\`. Then upgrade each team (\`just team-deploy\`, \`just team-migrate\`; kind: \`just kind-up\`, \`just kind-migrate\`). Do not merge by hand: the chart would not pin $TAG. If only a push to GHCR failed, rerun the failed jobs of that run, without updating this branch. If the build fails, close this and raise \`IMAGE_VERSION\` on main: part of $TAG may already be published.")
           printf 'url=%s\nsha=%s\n' "$url" "$sha" >> "$GITHUB_OUTPUT"
 
   ci:
