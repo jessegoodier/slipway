@@ -43,10 +43,10 @@ repos:
     hooks:
       - id: python-selftests
         name: Python setup self-tests
-        entry: bash -ec 'scripts/install.py selftest && scripts/kind.py selftest && scripts/github_app_secret.py selftest && scripts/slipway_platform.py selftest && scripts/team_state.py selftest && scripts/image-pin.py selftest && scripts/chart-version.py selftest'
+        entry: bash -ec 'scripts/install.py selftest && scripts/kind.py selftest && scripts/github_app_secret.py selftest && scripts/slipway_platform.py selftest && scripts/team_state.py selftest && scripts/image-pin.py selftest && scripts/image-scan.py selftest && scripts/chart-version.py selftest'
         language: system
         pass_filenames: false
-        files: ^(scripts/|charts/|platform\.example\.yaml$|\.env-template$|\.pre-commit-config\.yaml$)
+        files: ^(scripts/|charts/|images/trivyignore\.yaml$|platform\.example\.yaml$|\.env-template$|\.pre-commit-config\.yaml$)
       # Needs helm. CI's kubernetes job runs it with kubeconform as well.
       - id: charts
         name: Charts render, and refuse bad values

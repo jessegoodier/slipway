@@ -311,7 +311,7 @@ ARG SOPS_VERSION=3.13.3
 RUN --mount=type=bind,source=scripts,target=/scripts \
     --mount=type=cache,id=go-mod-cache,target=/tmp/gomodcache \
     --mount=type=cache,id=go-build-cache-${TARGETARCH},target=/tmp/gobuildcache \
-    export CGO_ENABLED=0 GOMODCACHE=/tmp/gomodcache GOCACHE=/tmp/gobuildcache GOBIN=/usr/local/bin MISE_DATA_DIR=/opt/mise \
+    export CGO_ENABLED=0 GOTOOLCHAIN=local GOMODCACHE=/tmp/gomodcache GOCACHE=/tmp/gobuildcache GOBIN=/usr/local/bin MISE_DATA_DIR=/opt/mise \
  && without-trust-env mise exec -- /scripts/go-install-min-deps.sh \
       "github.com/google/go-containerregistry/cmd/crane@v${CRANE_VERSION}" \
       github.com/klauspost/compress@v1.20.2 \
