@@ -156,6 +156,7 @@ RUN --mount=type=bind,source=scripts,target=/scripts \
 # (scripts/patch-npm-package.sh; sums in sha256sums.txt). scripts/image-bump-tools.py moves these ARGs like any tool
 # pin; a patch whose upstream has caught up is skipped at build time and can be deleted.
 # npm's own tar (Node's npm). tar 8 breaks npm (`tar.c(...).on is not a function`), so this one stays on 7.x.
+# What is only fixed in tar 8 is accepted, with an expiry, in images/trivyignore.yaml.
 ARG NPM_TAR_VERSION=7.5.24
 RUN --mount=type=bind,source=scripts,target=/scripts \
     /scripts/patch-npm-package.sh /usr/local/lib/node_modules/npm/node_modules tar "${NPM_TAR_VERSION}"
@@ -302,15 +303,23 @@ RUN --mount=type=secret,id=github_token,required=false \
 
 # Build stagnant Go CLIs from their release tags with the image's Go toolchain so Go stdlib CVEs stay patched
 # and unused sibling binaries (gcrane, krane) stay out of the image.
+# crane and sops also get newer dependencies than their latest releases ask for, for CVEs fixed since (x/net brings
+# matching x/crypto and x/text). These are minimums: delete one once the tool's release needs that version or newer.
 ARG CRANE_VERSION=0.22.1
 ARG KUSTOMIZE_VERSION=5.8.3
 ARG SOPS_VERSION=3.13.3
-RUN --mount=type=cache,id=go-mod-cache,target=/tmp/gomodcache \
+RUN --mount=type=bind,source=scripts,target=/scripts \
+    --mount=type=cache,id=go-mod-cache,target=/tmp/gomodcache \
     --mount=type=cache,id=go-build-cache-${TARGETARCH},target=/tmp/gobuildcache \
     export CGO_ENABLED=0 GOMODCACHE=/tmp/gomodcache GOCACHE=/tmp/gobuildcache GOBIN=/usr/local/bin MISE_DATA_DIR=/opt/mise \
- && without-trust-env mise exec -- go install -trimpath "github.com/google/go-containerregistry/cmd/crane@v${CRANE_VERSION}" \
+ && without-trust-env mise exec -- /scripts/go-install-min-deps.sh \
+      "github.com/google/go-containerregistry/cmd/crane@v${CRANE_VERSION}" \
+      github.com/klauspost/compress@v1.20.2 \
  && without-trust-env mise exec -- go install -trimpath "sigs.k8s.io/kustomize/kustomize/v5@v${KUSTOMIZE_VERSION}" \
- && without-trust-env mise exec -- go install -trimpath "github.com/getsops/sops/v3/cmd/sops@v${SOPS_VERSION}"
+ && without-trust-env mise exec -- /scripts/go-install-min-deps.sh \
+      "github.com/getsops/sops/v3/cmd/sops@v${SOPS_VERSION}" \
+      golang.org/x/net@v0.65.0 google.golang.org/grpc@v1.83.2 github.com/go-jose/go-jose/v4@v4.1.6 \
+ && crane version && sops --version --disable-version-check
 
 # Rust: toolchain in /opt/rustup (read-only at runtime), proxies (cargo, rustc, ...) in /opt/cargo/bin. CARGO_HOME is
 # in the durable home so registries, `cargo install` binaries and caches persist.

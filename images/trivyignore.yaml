@@ -1,0 +1,100 @@
+# Trivy findings we accept in the workspace images, read by scripts/image-scan.py. They are left out of its counts, its
+# report and the image-vulns issue. Each entry names the one copy it covers and says why; one that waits for a fix also
+# has an expired_at, after which the finding is reported again.
+# Format: https://trivy.dev/latest/docs/configuration/filtering/#trivyignoreyaml
+vulnerabilities:
+  # pip's vendored pkg_resources (in azure-cli), which pip's SBOM lists as setuptools. The vulnerable code is
+  # setuptools' PackageIndex, which pip does not vendor. Trivy gives no path for it, so this matches the exact version.
+  - id: CVE-2025-47273
+    purls:
+      - pkg:pypi/setuptools@70.3.0
+    statement: Only pkg_resources is vendored in pip; the vulnerable PackageIndex is not there.
+
+  # The tar inside npm. Fixed only in tar 8, with no 7.x backport (https://github.com/isaacs/node-tar/issues/487), and
+  # tar 8 breaks today's npm. npm moves to it after https://github.com/npm/pacote/pull/561. When an npm with tar 8 is
+  # out, install that npm, then delete these entries and NPM_TAR_VERSION (images/base/Containerfile).
+  - id: CVE-2026-140118
+    paths: &npm-tar
+      - usr/local/lib/node_modules/npm/node_modules/tar/package.json
+    expired_at: 2027-01-31
+    statement: &npm-tar-why Waiting for an npm release with tar 8 (npm/pacote#561).
+  - id: CVE-2026-140119
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140229
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140230
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140231
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140234
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140235
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140236
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140238
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140239
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140240
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140241
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140244
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140245
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140246
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140247
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140248
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140249
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140250
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140251
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why
+  - id: CVE-2026-140252
+    paths: *npm-tar
+    expired_at: 2027-01-31
+    statement: *npm-tar-why

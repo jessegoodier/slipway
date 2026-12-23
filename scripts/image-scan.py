@@ -12,6 +12,7 @@ Defaults to workspace/base:<IMAGE_VERSION> and workspace/sre:<IMAGE_VERSION> fro
 with scripts/image-build-test.py). With --registry, trivy reads them straight from the registry instead (no local image
 or pull, so CI can prune Docker first: Trivy's daemon mode exports a second full copy of each multi-GB image to disk).
 Registry credentials come from TRIVY_USERNAME/TRIVY_PASSWORD when set (GHCR in CI), otherwise from `aws ecr`.
+Findings accepted in images/trivyignore.yaml are left out.
 The scanner prints a table and also appends it to $GITHUB_STEP_SUMMARY in CI. Findings do not fail the run.
 
 --report writes the fixable CRITICAL and HIGH findings as markdown (update-workspace-images posts it as an issue). In
@@ -44,6 +45,7 @@ from rich.table import Table
 ROOT = Path(__file__).resolve().parent.parent
 CONTAINERFILE = ROOT / "images/base/Containerfile"
 TRIVY = "aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
+IGNOREFILE = ROOT / "images/trivyignore.yaml"  # accepted findings, each with the reason
 SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"]
 REPORTED = ["CRITICAL", "HIGH"]  # severities --report lists one by one
 REPORT_LIMIT = 60_000  # GitHub issue bodies stop at 65,536 characters
@@ -61,6 +63,7 @@ def trivy_json(image: str, registry: str | None) -> dict:
     cache = Path.home() / ".cache/trivy"  # shared across images so the vuln DB downloads once
     cache.mkdir(parents=True, exist_ok=True)
     docker = ["docker", "run", "--rm", "-v", f"{cache}:/root/.cache/trivy"]
+    docker += ["-v", f"{IGNOREFILE}:/trivyignore.yaml:ro"]
     trivy = [
         TRIVY,
         "image",
@@ -69,6 +72,8 @@ def trivy_json(image: str, registry: str | None) -> dict:
         "vuln",
         "--format",
         "json",
+        "--ignorefile",
+        "/trivyignore.yaml",
         "--timeout",
         "30m",
     ]
@@ -183,6 +188,8 @@ def main() -> None:
         "### Trivy CVE scan",
         "",
         f"Unique CVE IDs per image; fixable = a fixed version exists. Scanner: `{TRIVY.split('@')[0]}`.",
+        "",
+        "Findings accepted in `images/trivyignore.yaml` are left out.",
         "",
         "| Image | " + " | ".join(s.title() for s in SEVERITIES) + " | Total |",
         "|---" * (len(SEVERITIES) + 2) + "|",
