@@ -34,5 +34,5 @@ zig = "0.17.1"
 starship = "1.28.1"
 
 # ---- Quark's Setup requirements: every project keeps its issues, decisions and memory in Beads, which runs on Dolt ----
-"github:gastownhall/beads" = { version = "1.4.0", bin = "bd" }
+"github:gastownhall/beads" = { version = "1.4.1", bin = "bd" }
 "github:dolthub/dolt" = "2.8.6"
