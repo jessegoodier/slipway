@@ -76,14 +76,14 @@ workspaces:
     engineering: base
     sre: sre # for extra workspaces only
   # MAJOR.MINOR.PATCH of the images below, which the dashboard shows. Empty: your own images, without a version.
-  version: 0.4.23
+  version: 0.4.24
   images: # public, or pullable by the nodes
     base:
       repository: ghcr.io/jessegoodier/slipway/workspace-base
-      digest: sha256:016ecf322f558267f491e06c0653802e0380e850e41f1fd88e31b601d6c92739
+      digest: sha256:7934b5c0097c12c7e7a92ece1e8995e70e9ffc0e9b7e5f50d1f873664cc62c31
     sre:
       repository: ghcr.io/jessegoodier/slipway/workspace-sre
-      digest: sha256:a2109720c2d7a8cd7f4a652bbb1f1fcbb176bb16972107585e5c007b4da3293d
+      digest: sha256:a3dd9c81adefb9e96e9965c1306ed07bb305b12464eb9837241147a774f98617
   cpuMillicores: 4000
   memoryBytes: 6442450944 # 6 GiB
 
