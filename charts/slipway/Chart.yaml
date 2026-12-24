@@ -2,7 +2,7 @@ apiVersion: v2
 name: slipway
 description: One team's slipway install. Agent workspaces on a cluster that runs Agent Substrate.
 type: application
-version: 0.1.9
+version: 0.1.10
 # Tag of workspace-gateway and github-credential-provider (.github/workflows/publish.yml builds them).
 appVersion: 0.1.1
 kubeVersion: ">=1.37.0-0"
