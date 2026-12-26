@@ -18,7 +18,7 @@ the steps that change them (`colima start`, `kind create cluster`).
 
 up      1. macOS: starts the Colima profile if it isn't running.
         2. Makes a cached checkout of Substrate at the pinned commit (~/.cache/quark8s/).
-        3. Creates the kind cluster `quark8s` (context kind-quark8s) and the local registry `kind-registry`
+        3. Creates the kind cluster `quark8s` (QUARK8S_CLUSTER; context kind-<name>) and the local registry `kind-registry`
            (localhost:5001) with upstream's hack/create-kind-cluster.sh, unless the cluster exists. Linux: sizes it.
         4. Installs Substrate with `ate-setup --kind deploy ate-system`, from the released multi-arch images on ghcr.io
            (no source build). The kind profile bundles Postgres and rustfs (S3 for snapshots) and uses gVisor without
@@ -69,7 +69,8 @@ from slipway_platform import ATE, RELEASE, SRC, Cluster, Platform, Team
 console = Console()
 
 ROOT = Path(__file__).resolve().parent.parent
-CLUSTER = "quark8s"
+DEFAULT_CLUSTER = "quark8s"
+CLUSTER = os.environ.get("QUARK8S_CLUSTER") or DEFAULT_CLUSTER
 CONTEXT = f"kind-{CLUSTER}"
 IMAGE_REPO = "ghcr.io/agent-substrate/substrate"  # released multi-arch (amd64 + arm64) images
 IMAGE_TAG = RELEASE.version  # install_substrate() checks the digests it resolves to
@@ -210,16 +211,20 @@ def kind(*args: str) -> list[str]:
     return [str(SRC / "hack/kind.sh"), *args]
 
 
-def cluster_exists(env: dict) -> bool:
+def cluster_names(env: dict) -> list[str]:
     code, s = out(kind("get", "clusters"), env=env, cwd=SRC)
     if code:
         raise SystemExit(f"kind get clusters failed ({code})")
-    return CLUSTER in s.split()
+    return s.split()
+
+
+def cluster_exists(env: dict) -> bool:
+    return CLUSTER in cluster_names(env)
 
 
 def create_cluster(env: dict) -> None:
     """Upstream's script: feature gates for PodCertificateRequest/ClusterTrustBundle, proxy ARP for gVisor networking,
-    the kind-registry container. kind makes kind-quark8s the current kubectl context; the previous one is restored."""
+    the kind-registry container. kind makes the new cluster the current kubectl context; the previous one is restored."""
     _, prev = out(["kubectl", "config", "current-context"])
     try:
         run([str(SRC / "hack/create-kind-cluster.sh")], env=env, cwd=SRC)
@@ -228,6 +233,16 @@ def create_cluster(env: dict) -> None:
             out(["kubectl", "config", "unset", "current-context"])
         elif prev != CONTEXT:
             out(["kubectl", "config", "use-context", prev])
+
+
+def cluster_name_problem(name: str) -> str | None:
+    """The node is <name>-control-plane, and a host name has at most 63 characters."""
+    ok = re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?", name) and len(name) <= 40
+    return (
+        None
+        if ok
+        else "use up to 40 lowercase letters, digits and -, starting and ending with a letter or digit"
+    )
 
 
 def reserved(capacity_cpu: int, capacity_kib: int, cpu: int, memory_gib: int) -> dict[str, str]:
@@ -247,9 +262,18 @@ def node_size() -> tuple[int, int] | None:
     return int(a["cpu"]), kib(a["memory"])
 
 
+def same_size(have: tuple[int, int] | None, want: tuple[int, int]) -> bool:
+    """Within half a GiB: a VM with dynamic memory changes its total between our reading and the kubelet's. Sizes are
+    whole GiB, so a real resize is always further off."""
+    return have is not None and have[0] == want[0] and abs(have[1] - want[1]) < 2**19
+
+
 def size_node(env: dict, cpu: int, memory_gib: int) -> None:
     """Linux: limits what pods can use. Upstream's create-kind-cluster.sh can reserve CPU but not memory, so the node's
-    kubelet config is edited after the fact. Re-running with another size resizes the live node."""
+    kubelet config is edited after the fact. Re-running with another size resizes the live node.
+
+    Runs before anything waits for the API: a host that came back with less memory than the old reservation has a kubelet
+    that exits at startup, and the API server is one of its pods."""
     node, config = f"{CLUSTER}-control-plane", "/var/lib/kubelet/config.yaml"
     # What the kubelet will read when it restarts. Not the node's status, which is from when it last started: a VM with
     # dynamic memory (Hyper-V) has a different total later.
@@ -261,18 +285,19 @@ def size_node(env: dict, cpu: int, memory_gib: int) -> None:
             f"[yellow]the host has {have_cpu} CPU / {have_kib / 2**20:.0f} GiB, less than {cpu} / {memory_gib}[/]"
         )
     target = min(cpu, have_cpu), min(memory_gib * 2**20, have_kib)
-    if node_size() == target:
+    if same_size(node_size(), target):
         return
     kubelet = yaml.safe_load(run(["docker", "exec", node, "cat", config], env=env, capture=True))
     kubelet["systemReserved"] = reserved(have_cpu, have_kib, cpu, memory_gib)
     run(["docker", "exec", "-i", node, "cp", "/dev/stdin", config], env=env, stdin=yaml.safe_dump(kubelet))
     run(["docker", "exec", node, "systemctl", "restart", "kubelet"], env=env)
-    for _ in range(60):
-        if node_size() == target:
+    deadline = time.monotonic() + 180  # a stopped cluster's API server starts in this time too
+    while time.monotonic() < deadline:
+        if same_size(node_size(), target):
             console.print(f"pods get {target[0]} CPU / {target[1] / 2**20:.0f} GiB of this host")
             return
         time.sleep(2)
-    raise SystemExit(f"{node} did not take the new size in 2 min (pods get {node_size()}, want {target})")
+    raise SystemExit(f"{node} did not take the new size in 3 min (pods get {node_size()}, want {target})")
 
 
 def kib(quantity: str) -> int:
@@ -354,9 +379,9 @@ def kc(*args: str) -> list[str]:
     return ["kubectl", "--context", CONTEXT, *args]
 
 
-def resume_cluster(env: dict) -> None:
-    """After the VM was stopped: the node and registry containers come back by their restart policy, but the node's
-    proxy ARP sysctls (create-kind-cluster.sh 2.5) are per network namespace and lost. Wait for the API."""
+def start_node(env: dict) -> None:
+    """After the VM or the node was stopped: the node's proxy ARP sysctls (create-kind-cluster.sh 2.5) are per network
+    namespace and lost. Returns once systemd in the node takes commands; the API may not be up yet."""
     for c in (f"{CLUSTER}-control-plane", "kind-registry"):
         out(["docker", "start", c], env=env)
     run(
@@ -367,6 +392,18 @@ def resume_cluster(env: dict) -> None:
         ["docker", "exec", f"{CLUSTER}-control-plane", "sysctl", "-q", "-e", "net.ipv6.conf.all.proxy_ndp=1"],
         env=env,
     )
+    for _ in range(30):
+        if (
+            out(["docker", "exec", f"{CLUSTER}-control-plane", "systemctl", "show", "kubelet"], env=env)[0]
+            == 0
+        ):
+            return
+        time.sleep(1)
+    raise SystemExit(f"{CLUSTER}-control-plane: systemd not ready after 30 s")
+
+
+def wait_cluster(env: dict) -> None:
+    """Waits for the API, the node and Substrate's PostgreSQL if installed."""
     for _ in range(90):
         if out(kc("get", "--raw", "/readyz"))[0] == 0:
             break
@@ -374,6 +411,31 @@ def resume_cluster(env: dict) -> None:
     else:
         raise SystemExit(f"{CONTEXT}: API server not ready after 3 min")
     run(kc("wait", "--for=condition=Ready", "node", "--all", "--timeout=180s"), capture=True)
+    wait_postgres(env)
+
+
+def restarted_since(pod: dict, node_started: str) -> bool:
+    """Whether every container of the pod is ready and started after the node did. Until the kubelet has restarted a pod,
+    the API still says Ready from before the node stopped. Times are UTC; to the second, they sort as text."""
+    containers = pod.get("status", {}).get("containerStatuses", [])
+    return bool(containers) and all(
+        c["ready"] and c["state"].get("running", {}).get("startedAt", "")[:19] >= node_started[:19]
+        for c in containers
+    )
+
+
+def wait_postgres(env: dict) -> None:
+    """ate-setup runs commands in this pod as soon as its StatefulSet looks ready, which it does from old status."""
+    node_started = run(
+        ["docker", "inspect", "-f", "{{.State.StartedAt}}", f"{CLUSTER}-control-plane"], env=env, capture=True
+    )
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        code, s = out(kc("-n", "ate-system", "get", "pod", "postgres-0", "--ignore-not-found", "-o", "json"))
+        if code == 0 and (not s.strip() or restarted_since(json.loads(s), node_started.strip())):
+            return  # no pod: Substrate isn't installed yet
+        time.sleep(2)
+    console.print("[yellow]ate-system/postgres-0 is not ready after 3 min; reinstalling Substrate anyway[/]")
 
 
 # Identity dev-sso signs requests in as. These values are written into nginx config, so they are checked against
@@ -1016,6 +1078,25 @@ def selftest() -> None:
             raise AssertionError(f"teams accepted {bad!r}")
     assert reserved(16, 28949872, 14, 14) == {"cpu": "2", "memory": "14269808Ki"}
     assert reserved(8, 8 * 2**20, 14, 14) == {"cpu": "0", "memory": "0Ki"}  # smaller host: nothing to reserve
+    want = (14, 14 * 2**20)
+    assert same_size(want, want) and same_size((14, want[1] + 2**18), want)
+    assert not any(same_size(s, want) for s in (None, (13, want[1]), (14, 13 * 2**20), (14, 15 * 2**20)))
+    assert not any(cluster_name_problem(n) for n in (DEFAULT_CLUSTER, "quark8s-2", "a"))
+    assert all(cluster_name_problem(n) for n in ("", "-a", "a-", "A", "a b", "a/b", "a" * 41))
+    node_started = "2026-01-02T03:04:05.678901234Z"
+    for ready, state, expected in (
+        (True, {"running": {"startedAt": "2026-01-02T03:04:09Z"}}, True),
+        (
+            True,
+            {"running": {"startedAt": "2026-01-01T00:00:00Z"}},
+            False,
+        ),  # status from before the node stopped
+        (False, {"running": {"startedAt": "2026-01-02T03:04:09Z"}}, False),
+        (False, {"waiting": {}}, False),
+    ):
+        pod = {"status": {"containerStatuses": [{"ready": ready, "state": state}]}}
+        assert restarted_since(pod, node_started) is expected
+    assert not restarted_since({"status": {}}, node_started)
     assert kib("14Gi") == kib("14680064Ki") == 14 * 2**20
     console.print("[green]selftest passed[/]")
 
@@ -1083,6 +1164,9 @@ def main() -> int:
         selftest()
         return 0
 
+    if error := cluster_name_problem(CLUSTER):
+        sys.exit(f"QUARK8S_CLUSTER {CLUSTER!r}: {error}")
+
     # Commands run in several folders, so a relative KUBECONFIG (.env) must mean the same file in each.
     if kubeconfig := os.environ.get("KUBECONFIG"):
         os.environ["KUBECONFIG"] = os.pathsep.join(str(ROOT / f) for f in kubeconfig.split(os.pathsep) if f)
@@ -1099,7 +1183,7 @@ def main() -> int:
             if LINUX and a.all:
                 out(["docker", "rm", "--force", "--volumes", "kind-registry"], env=env)
                 console.print("deleted kind-registry")
-            elif not LINUX:
+            elif not LINUX and (a.all or not cluster_names(env)):
                 run(["colima", "stop", a.profile])
         if a.all and not LINUX:
             out(["colima", "delete", a.profile, "--force"])
@@ -1143,11 +1227,12 @@ def main() -> int:
     if a.cmd == "up":
         if cluster_exists(env):
             console.print(f"kind cluster {CLUSTER} exists; reinstalling Substrate over it")
-            resume_cluster(env)
+            start_node(env)
         else:
             create_cluster(env)
         if LINUX:
             size_node(env, a.cpu, a.memory)
+        wait_cluster(env)
         found = teams()
         install_substrate(env, found)
         if a.substrate_only:

@@ -13,7 +13,11 @@ kind_cpu := ""
 kind_memory := ""
 kind_size := (if kind_cpu != "" { "--cpu " + kind_cpu } else { "" }) + (if kind_memory != "" { " --memory " + kind_memory } else { "" })
 
-# Create kind cluster `quark8s`, install Substrate and quark8s. Safe to re-run. Signs you in as .env's QUARK8S_EMAIL
+# The cluster scripts/kind.py uses: .env's QUARK8S_CLUSTER, or quark8s.
+kind_cluster := env("QUARK8S_CLUSTER", "")
+kind_context := "kind-" + (if kind_cluster != "" { kind_cluster } else { "quark8s" })
+
+# Create kind cluster `quark8s` (QUARK8S_CLUSTER), install Substrate and quark8s. Safe to re-run. Signs you in as .env's QUARK8S_EMAIL
 # unless given. chart: local (this checkout), published (as kind-up-all) or a published version.
 # Example: just kind-up jane@example.com quark8s_users
 [doc("Create or update the local cluster and quark8s on it.")]
@@ -64,21 +68,21 @@ kind-demo:
 
 # Prometheus + Grafana usage dashboards for /quark8s/admin/resources and `just kind-grafana`: kube-prometheus-stack
 # sized for kind, about 850 MiB. Needs helm. History starts when this first runs and lasts until the cluster is
-# deleted. Undo: helm --kube-context kind-quark8s -n monitoring uninstall kube-prometheus-stack
+# deleted. Undo: helm --kube-context kind-<cluster> -n monitoring uninstall kube-prometheus-stack
 [doc("Install Prometheus and Grafana usage dashboards on the local cluster.")]
 kind-monitoring:
     helm upgrade --install kube-prometheus-stack kube-prometheus-stack --repo https://prometheus-community.github.io/helm-charts \
-        --kube-context kind-quark8s --version {{kps_chart_version}} -n monitoring --create-namespace \
+        --kube-context {{quote(kind_context)}} --version {{kps_chart_version}} -n monitoring --create-namespace \
         -f k8s/platform/monitoring/values.yaml -f k8s/kind/monitoring/values.yaml --wait --timeout 10m
-    kubectl --context kind-quark8s apply -f k8s/platform/monitoring/podmonitors.yaml
+    kubectl --context {{quote(kind_context)}} apply -f k8s/platform/monitoring/podmonitors.yaml
     scripts/kind.py policies
 
 # Forward Grafana usage dashboards on kind to localhost:3000 and print the admin password. Ctrl-C stops it.
 [doc("Forward Grafana usage dashboards on kind to localhost:3000.")]
 kind-grafana port="3000":
-    @kubectl --context kind-quark8s -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath='{.data.admin-password}' | base64 -d | xargs printf 'admin / %s\n'
-    kubectl --context kind-quark8s -n monitoring port-forward svc/kube-prometheus-stack-grafana {{port}}:80
+    @kubectl --context {{quote(kind_context)}} -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath='{.data.admin-password}' | base64 -d | xargs printf 'admin / %s\n'
+    kubectl --context {{quote(kind_context)}} -n monitoring port-forward svc/kube-prometheus-stack-grafana {{port}}:80
 
-# Delete the cluster (macOS: and stop the VM). `just kind-down all` also deletes the registry and cached images (macOS: the VM).
+# Delete the cluster (macOS: stop the VM if no clusters remain). `just kind-down all` also deletes the shared registry and cached images (macOS: the whole VM).
 kind-down scope="":
     scripts/kind.py down {{ if scope == "all" { "--all" } else if scope == "" { "" } else { error("scope must be empty or all") } }}

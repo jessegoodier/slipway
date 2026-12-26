@@ -39,8 +39,9 @@ from rich.console import Console
 from slipway_platform import Team
 
 ROOT = Path(__file__).resolve().parent.parent
-CONTEXT = "kind-quark8s"
-ORIGIN = "http://localhost:8080"  # an address the gateway knows (kind.py kind_public_urls)
+CONTEXT = kind_module.CONTEXT
+HOST = f"localhost:{kind_module.OPEN_PORT}"
+ORIGIN = f"http://{HOST}"
 USER, ADMIN = "jane", "quark8s_users,quark8s_admins"
 console = Console()
 failures: list[str] = []
@@ -152,7 +153,7 @@ class Client:
             f"http://127.0.0.1:{self.web.port}{path}",
             data=None if data is None else urllib.parse.urlencode(data).encode(),
             headers={
-                "Host": "localhost:8080",
+                "Host": HOST,
                 "Cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items()),
             }
             | ({"Origin": origin} if data is not None else {}),
