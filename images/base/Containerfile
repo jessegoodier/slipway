@@ -12,7 +12,7 @@
 # time. System tools live in /usr/local and /opt.
 
 # ubuntu:24.04, pinned by digest (resolve with: crane digest ubuntu:24.04).
-ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 # Published tag of both images (semver). scripts/image-bump-versions.py raises the patch on every run; minor/major by
 # hand. A published tag is never overwritten, so a rebuilt image needs a new value. Each stage takes it
 # in only before its last layer, so a bump rebuilds just that layer (and the SRE stage).
