@@ -1,6 +1,139 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": [
-    "config:recommended"
+  "extends": ["config:recommended", ":enablePreCommit"],
+  "timezone": "America/New_York",
+  "schedule": ["* 5-8 * * 2,4"],
+  "prHourlyLimit": 0,
+  "separateMajorMinor": false,
+  "minimumReleaseAge": "2 days",
+  "internalChecksFilter": "strict",
+  "ignorePaths": ["**/node_modules/**", "**/vendor/**"],
+  "vulnerabilityAlerts": {
+    "labels": ["security"]
+  },
+  "mise": {
+    "enabled": false
+  },
+  "npm": {
+    "enabled": false
+  },
+  "packageRules": [
+    {
+      "description": "One PR per ecosystem",
+      "matchManagers": ["github-actions", "gomod", "terraform", "dockerfile", "pre-commit"],
+      "groupName": "{{manager}}"
+    },
+    {
+      "description": "Tidy go.mod and go.sum after an update",
+      "matchManagers": ["gomod"],
+      "postUpdateOptions": ["gomodTidy"]
+    },
+    {
+      "description": "services/shared is a local module (replace directive), not a published one",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["shared"],
+      "enabled": false
+    },
+    {
+      "description": "Provider and module constraints follow new releases, and the lock file with them",
+      "matchManagers": ["terraform"],
+      "rangeStrategy": "bump"
+    },
+    {
+      "description": "The Terraform CLI constraints are deliberate minimums (versions.tf, ci.yml)",
+      "matchPackageNames": ["hashicorp/terraform", "terraform"],
+      "enabled": false
+    },
+    {
+      "description": "Red Hat's registry and image digests give no release date, which would hold them back forever. The cooldown applies where there is one",
+      "matchDatasources": ["docker"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "The workspace images stay on Ubuntu 24.04: new digests only",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ubuntu"],
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false
+    },
+    {
+      "description": "hi/go tags end in a build number: compare it as part of the version",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["registry.access.redhat.com/hi/go"],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-(?<compatibility>builder)-(?<build>\\d+)$"
+    },
+    {
+      "description": "hi/static tags are latest-<build time>, so any jump in the number is normal",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["registry.access.redhat.com/hi/static"],
+      "versioning": "regex:^(?<compatibility>latest)-(?<major>\\d+)$",
+      "maxMajorIncrement": 0
+    },
+    {
+      "description": "A change to these services ships only with a higher chart version (scripts/chart-version.py check)",
+      "matchFileNames": ["services/workspace-gateway/**", "services/github-credential-provider/**"],
+      "bumpVersions": [
+        {
+          "name": "slipway version",
+          "filePatterns": ["charts/slipway/Chart.yaml"],
+          "matchStrings": ["\\nversion: \"?(?<version>\\d+\\.\\d+\\.\\d+)"],
+          "bumpType": "patch"
+        },
+        {
+          "name": "slipway appVersion",
+          "filePatterns": ["charts/slipway/Chart.yaml"],
+          "matchStrings": ["\\nappVersion: \"?(?<version>\\d+\\.\\d+\\.\\d+)"],
+          "bumpType": "patch"
+        }
+      ]
+    },
+    {
+      "description": "The same for the Bedrock proxy's chart",
+      "matchFileNames": ["services/bedrock-finops-proxy/**"],
+      "bumpVersions": [
+        {
+          "name": "slipway-bedrock version",
+          "filePatterns": ["charts/slipway-bedrock/Chart.yaml"],
+          "matchStrings": ["\\nversion: \"?(?<version>\\d+\\.\\d+\\.\\d+)"],
+          "bumpType": "patch"
+        },
+        {
+          "name": "slipway-bedrock appVersion",
+          "filePatterns": ["charts/slipway-bedrock/Chart.yaml"],
+          "matchStrings": ["\\nappVersion: \"?(?<version>\\d+\\.\\d+\\.\\d+)"],
+          "bumpType": "patch"
+        }
+      ]
+    },
+    {
+      "description": "Every service image copies services/shared, so both charts",
+      "matchFileNames": ["services/shared/**"],
+      "bumpVersions": [
+        {
+          "name": "slipway version",
+          "filePatterns": ["charts/slipway/Chart.yaml"],
+          "matchStrings": ["\\nversion: \"?(?<version>\\d+\\.\\d+\\.\\d+)"],
+          "bumpType": "patch"
+        },
+        {
+          "name": "slipway appVersion",
+          "filePatterns": ["charts/slipway/Chart.yaml"],
+          "matchStrings": ["\\nappVersion: \"?(?<version>\\d+\\.\\d+\\.\\d+)"],
+          "bumpType": "patch"
+        },
+        {
+          "name": "slipway-bedrock version",
+          "filePatterns": ["charts/slipway-bedrock/Chart.yaml"],
+          "matchStrings": ["\\nversion: \"?(?<version>\\d+\\.\\d+\\.\\d+)"],
+          "bumpType": "patch"
+        },
+        {
+          "name": "slipway-bedrock appVersion",
+          "filePatterns": ["charts/slipway-bedrock/Chart.yaml"],
+          "matchStrings": ["\\nappVersion: \"?(?<version>\\d+\\.\\d+\\.\\d+)"],
+          "bumpType": "patch"
+        }
+      ]
+    }
   ]
 }
