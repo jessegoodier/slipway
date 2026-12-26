@@ -101,7 +101,7 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # ---- OS packages ------------------------------------------------------------
 # Includes the shared libraries Chrome for Testing needs, plus libnss3-tools
 # (certutil) for importing the MITM CA into Chrome's NSS store.
-# The upgrade takes Ubuntu's security fixes for what UBUNTU_IMAGE ships (its digest only moves with Dependabot), so a
+# The upgrade takes Ubuntu's security fixes for what UBUNTU_IMAGE ships (its digest only moves with Renovate), so a
 # rebuild alone clears fixable OS CVEs; update-workspace-images forces one when the scan finds a CRITICAL there.
 # Always-Include-Phased-Updates: a container has no machine-id, so phased fixes would otherwise be held back.
 RUN apt-get update \

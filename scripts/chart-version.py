@@ -13,7 +13,8 @@ contains, so main and what clusters run drift apart.
   bump [--base REF]    raise them: the patch of version, and of appVersion where a service changed
   selftest
 
-CI runs `check` on every pull request. A red check, e.g. on a Dependabot PR: run `bump`, commit, push.
+CI runs `check` on every pull request. A red check: run `bump`, commit, push. Renovate PRs raise the versions themselves
+(bumpVersions in renovate.json); keep its file lists in step with SERVICE_CHART.
 """
 
 import argparse
