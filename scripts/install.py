@@ -112,7 +112,7 @@ def default_email() -> str:
 def default_size() -> tuple[int, int]:
     """CPUs and GiB: the running cluster's, so re-running `install` doesn't resize it, else this machine's default."""
     running = kind.node_size() if kind.LINUX and shutil.which("kubectl") else None
-    return (running[0], running[1] // 2**20) if running else (kind.DEFAULT_CPU, kind.DEFAULT_MEMORY_GIB)
+    return (running[0], round(running[1] / 2**20)) if running else (kind.DEFAULT_CPU, kind.DEFAULT_MEMORY_GIB)
 
 
 def default_url() -> str:
@@ -182,6 +182,13 @@ SETTINGS = [
         "Persona for each group, as group=persona (docs/personas.md)",
         lambda: kind.DEFAULT_PERSONAS,
         lambda v: kind.persona_rules_problem(v, kind.personas()),
+        advanced=True,
+    ),
+    Setting(
+        "QUARK8S_CLUSTER",
+        "Name of the kind cluster",
+        lambda: kind.DEFAULT_CLUSTER,
+        kind.cluster_name_problem,
         advanced=True,
     ),
     Setting(
@@ -397,6 +404,7 @@ def selftest() -> int:
         "QUARK8S_GROUPS": ["quark8s_users", "a,b"],
         "QUARK8S_CPU": ["4", "14"],
         "QUARK8S_MEMORY": ["12", "64"],
+        "QUARK8S_CLUSTER": ["quark8s", "quark8s-2"],
         "QUARK8S_PORT": ["8080"],
         "QUARK8S_LISTEN": ["localhost", "all"],
         "QUARK8S_URL": ["", "https://h.ts.net", "https://h.ts.net:8443"],
@@ -417,6 +425,7 @@ def selftest() -> int:
         "QUARK8S_GROUPS": ["", "a b", "a;b", "$(id)"],
         "QUARK8S_CPU": ["", "0", "x", "1.5", "-4", "٤"],
         "QUARK8S_MEMORY": ["11", "14Gi"],
+        "QUARK8S_CLUSTER": ["", "-a", "A", "a.b"],
         "QUARK8S_PORT": ["80", "65536"],
         "QUARK8S_LISTEN": ["", "All", "0.0.0.0", "10.0.0.1"],
         "QUARK8S_URL": [

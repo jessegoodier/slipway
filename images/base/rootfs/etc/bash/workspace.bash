@@ -7,6 +7,9 @@ case $- in *i*) ;; *) return 0 ;; esac
 [ -t 0 ] || return 0
 [ "${TERM:-dumb}" = dumb ] && return 0
 
+# SSH sessions can start without the image's locale. Set it before ble.sh initializes.
+export LANG="${LANG:-C.UTF-8}"
+
 # ---- ble.sh: source first (starship detects it), attach at the first prompt ----
 # WORKSPACE_BLE=0 turns it off (plain readline). WORKSPACE_BLE_DIR overrides the install path (testing).
 _ws_ble=${WORKSPACE_BLE_DIR:-/usr/share/blesh}/ble.sh

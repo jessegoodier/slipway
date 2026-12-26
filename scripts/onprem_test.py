@@ -13,7 +13,7 @@ empty kind cluster it puts an S3 server (rustfs) and an OIDC issuer (Dex), then 
 --network`, `up` and `secrets`, and installs the chart with its defaults, so oauth2-proxy and the ID token check are on and
 the workspace image comes from ghcr.io. The services' images are built from this checkout.
 
-Needs the cluster name quark8s to be free: run `scripts/kind.py down` first. Leaves the cluster running.
+Needs the cluster name quark8s (QUARK8S_CLUSTER) to be free: run `scripts/kind.py down` first. Leaves the cluster running.
 """
 
 import argparse
@@ -181,10 +181,12 @@ def secret_files(ns: str, name: str, tmp: Path, data: dict[str, str]) -> None:
 
 
 def install(tmp: Path) -> str:
+    if error := kind_module.cluster_name_problem(kind_module.CLUSTER):
+        sys.exit(f"QUARK8S_CLUSTER {kind_module.CLUSTER!r}: {error}")
     env = kind_module.docker_env(kind_module.local_docker())
     slipway_platform.checkout()
     if kind_module.cluster_exists(env):
-        sys.exit("a kind cluster named quark8s exists: run `scripts/kind.py down` first")
+        sys.exit(f"a kind cluster named {kind_module.CLUSTER} exists: run `scripts/kind.py down` first")
     kind_module.create_cluster(env)
     kind_module.size_node(env, kind_module.DEFAULT_CPU, kind_module.DEFAULT_MEMORY_GIB)
     c = Cluster(CONTEXT)

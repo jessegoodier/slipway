@@ -29,7 +29,8 @@ You can try quark8s locally without AWS, a registry login, or a GitHub App. Inst
 - **Linux:** it runs in the local Docker. By default pods get all but 2 of the host's CPUs and half its memory; change that in `just install`, and `just kind-up` resizes the live cluster.
 - **macOS:** it needs Colima and runs in its own VM (profile `quark8s-kind`, 8 CPU / 16 GiB, created on first run), so the default Colima VM and its containers are untouched.
 
-Your current Docker and kubectl contexts are restored afterwards. Use `kubectl --context kind-quark8s` to inspect the cluster.
+Your current Docker and kubectl contexts are restored afterwards. Use `kubectl --context kind-quark8s` to inspect the cluster
+(`kind-<name>` if you set `QUARK8S_CLUSTER` in `.env`).
 
 ```sh
 just install                    # asks for your settings, saves them in .env, and offers to run kind-up

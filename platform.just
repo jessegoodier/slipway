@@ -125,7 +125,7 @@ charts-test:
 kind-test:
     QUARK8S_TEAMS=acme,globex QUARK8S_SSH=vpn QUARK8S_SSH_HOST=127.0.0.1 scripts/kind.py up --email jane@example.org --groups quark8s_users,quark8s_admins
     scripts/two_team_test.py
-    scripts/netpol-probe.py --context kind-quark8s
+    scripts/netpol-probe.py --context {{quote(kind_context)}}
 
 # The on-prem path (platform.yaml, S3 storage, a real OIDC issuer) on a throwaway kind cluster. Delete the local cluster first.
 onprem-test:
