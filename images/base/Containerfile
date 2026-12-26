@@ -16,7 +16,7 @@ ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad771
 # Published tag of both images (semver). scripts/image-bump-versions.py raises the patch on every run; minor/major by
 # hand. A published tag is never overwritten, so a rebuilt image needs a new value. Each stage takes it
 # in only before its last layer, so a bump rebuilds just that layer (and the SRE stage).
-ARG IMAGE_VERSION=0.4.24
+ARG IMAGE_VERSION=0.4.25
 # Quark, built from source by scripts/build-quark.sh in the quark-build stage below. QUARK_REF is a branch or tag.
 # The checkout below resolves it at build time, so a moved branch rebuilds this stage. The revision lands in
 # /opt/quark/COMMIT; it is not pinned in this file. A published image still needs a new IMAGE_VERSION
@@ -74,7 +74,7 @@ ARG PRE_COMMIT_VERSION=4.7.0
 ARG JUST_VERSION=1.60.0
 ARG YQ_VERSION=4.55.1
 ARG GH_VERSION=2.108.0
-ARG MISE_VERSION=2026.12.14
+ARG MISE_VERSION=2026.12.15
 # ble.sh (bash syntax highlighting and autosuggestions). Past 2023's 0.4.0-devel3 it publishes only rolling "nightly"
 # releases, so the pin is a dated build: <date>+<commit>, the suffix of ble-nightly-<date>+<commit>.tar.xz. Moved by
 # hand (scripts/image-bump-tools.py does not know it); then run scripts/image-checksums.py.
@@ -210,7 +210,7 @@ RUN userdel -r ubuntu \
 # Install published packages only. Restore the platform-specific PostgreSQL
 # symlinks explicitly so install hooks cannot download additional runtimes.
 FROM workspace-tools AS paperclip-build
-ARG PAPERCLIP_VERSION=2026.1214.0
+ARG PAPERCLIP_VERSION=2026.1221.0
 RUN --mount=type=cache,id=paperclip-npm,target=/root/.npm \
     npm install --prefix /opt/paperclip --ignore-scripts --no-fund --no-audit \
       --registry=https://registry.npmjs.org/ "@paperclipai/server@${PAPERCLIP_VERSION}" postgres@3.4.9 drizzle-orm@0.45.2 \
@@ -344,7 +344,7 @@ ENV RUSTUP_HOME=/opt/rustup \
 # carries their traffic. Workspaces with the Bedrock SSO grant get bedrock-env.yaml, which points Claude Code at Bedrock instead.
 # Claude Code via the official npm package (the supported npm install path; the
 # package pulls a native binary through an optional platform dependency).
-ARG CLAUDE_CODE_VERSION=2.1.357
+ARG CLAUDE_CODE_VERSION=2.1.358
 # OpenAI Codex CLI (`codex`): npm package; the native binary comes from a per-platform optional dependency, no
 # install script.
 ARG CODEX_VERSION=0.180.0

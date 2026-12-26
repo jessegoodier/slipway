@@ -15,8 +15,8 @@ c8f0c3c43a4ad4061857a491dce23427f2828f24cff2ebb6dd8d8024ba79a131  https://github
 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e  https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz
 46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02  https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_arm64.tar.gz
 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758  https://github.com/golangci/golangci-lint/releases/download/v2.16.0/golangci-lint-2.16.0-linux-amd64.tar.gz
-c89d1af453f34a5042d274ea84bba4a4ac31f26ef129f1c7ce0a0d86dbb1e648  https://github.com/jdx/mise/releases/download/v2026.12.14/mise-v2026.12.14-linux-arm64.tar.gz
-96d3df4db1da424866732d9b0c1b7341b9ecc7b8e683268b301369e7bd8321a3  https://github.com/jdx/mise/releases/download/v2026.12.14/mise-v2026.12.14-linux-x64.tar.gz
+325f3dc74db7a37945af0468d0a37b08af5fa30f29c81b765c53e1d4e812488b  https://github.com/jdx/mise/releases/download/v2026.12.15/mise-v2026.12.15-linux-arm64.tar.gz
+9dc994017cf6af3c8f73cd9ab06539bc76282561259d6b34af4577e36a08eaec  https://github.com/jdx/mise/releases/download/v2026.12.15/mise-v2026.12.15-linux-x64.tar.gz
 9712220c831772cd6f82598900dafb30542ba525d0345d8b0b7eda5fe7bd12ee  https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_amd64.tar.gz
 8c6ab9c3986a59dc25ae18ae26218e06f8195539879057cc1455acaaf197e9c0  https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_arm64.tar.gz
 16e3f22dcad0a3263d8c8908961ab085a7ccdfcbc69abd9400f262a7def0f931  https://github.com/pingdotgg/t3code/releases/download/v0.1.17/t3-0.1.17-linux-arm64.tar.gz
