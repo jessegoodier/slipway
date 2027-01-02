@@ -13,6 +13,15 @@
 # title and add anything a user would notice before merging. The gateway refuses to load a malformed file and shows
 # versions without notes instead.
 
+- version: 0.4.33
+  date: "2027-01-02"
+  title: Agent and tool updates
+  changes:
+    - mise 2026.12.22 → 2026.12.23.
+    - hadolint 2.19.0 → 2.20.0.
+    - aws-cli 2.44.10 → 2.44.11.
+    - beads 1.5.0 → 1.5.1.
+
 - version: 0.4.32
   date: "2027-01-01"
   title: Agent and tool updates
